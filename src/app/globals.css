@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+/* Campus Canvas AI — Premium Enterprise × Creative AI Studio */
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-display), var(--font-inter), ui-sans-serif, sans-serif;
+
+  --color-navy-950: #050b24;
+  --color-navy-900: #0a1438;
+  --color-navy-800: #111e4f;
+  --color-navy-700: #1a2a66;
+  --color-royal-700: #1d3fb8;
+  --color-royal-600: #2450e0;
+  --color-royal-500: #3b6cf6;
+  --color-royal-400: #6d93fb;
+  --color-royal-100: #e6edff;
+  --color-violet-600: #7c3aed;
+  --color-violet-500: #8b5cf6;
+  --color-violet-400: #a78bfa;
+  --color-violet-100: #efe9ff;
+
+  --color-background: #f6f7fb;
+  --color-surface: #ffffff;
+  --color-foreground: #0b1230;
+  --color-muted: #5b6488;
+  --color-subtle: #8a92b2;
+  --color-border: #e3e6f0;
+  --color-ring: #3b6cf6;
+  --color-success: #0f9d6b;
+  --color-warning: #c27c0e;
+  --color-danger: #d43d4f;
+
+  --radius-xl: 0.9rem;
+  --radius-2xl: 1.25rem;
+
+  --shadow-card: 0 1px 2px rgba(11, 18, 48, 0.04), 0 8px 24px -12px rgba(11, 18, 48, 0.12);
+  --shadow-lift: 0 2px 4px rgba(11, 18, 48, 0.05), 0 18px 40px -16px rgba(29, 63, 184, 0.28);
+
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-float: float 14s ease-in-out infinite;
+  --animate-spin-slow: spin 8s linear infinite;
+
+  @keyframes shimmer {
+    from { background-position: -400px 0; }
+    to { background-position: 400px 0; }
+  }
+  @keyframes float {
+    0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+    50% { transform: translate3d(2%, -3%, 0) scale(1.05); }
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--color-royal-500) 25%, transparent);
+  }
+}
+
+@layer components {
+  .text-gradient {
+    background: linear-gradient(100deg, #6d93fb 0%, #a78bfa 50%, #f0abfc 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .glass {
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(18px) saturate(1.4);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  }
+  .glass-dark {
+    background: rgba(10, 20, 56, 0.55);
+    backdrop-filter: blur(18px) saturate(1.3);
+    -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  }
+  .skeleton {
+    background: linear-gradient(90deg, #eef0f6 0px, #f7f8fc 120px, #eef0f6 240px);
+    background-size: 800px 100%;
+    animation: var(--animate-shimmer);
+  }
+  .checkerboard {
+    background-color: #e9ebf3;
+    background-image: linear-gradient(45deg, #dfe2ec 25%, transparent 25%), linear-gradient(-45deg, #dfe2ec 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #dfe2ec 75%), linear-gradient(-45deg, transparent 75%, #dfe2ec 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
