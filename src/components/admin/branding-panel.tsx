@@ -1,6 +1,6 @@
 "use client";
 
-import { ImagePlus, Save } from "lucide-react";
+import { ImagePlus, QrCode, Save, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -29,6 +29,7 @@ function BrandingForm({ org }: { org: Organization }) {
   const router = useRouter();
   const [form, setForm] = React.useState({
     name: org.name, short_name: org.short_name ?? "", website: org.website ?? "", address: org.address ?? "", logo_url: org.logo_url,
+    contact_phone: org.contact_phone ?? "", qr_url: org.qr_url,
     primary_color: org.primary_color, secondary_color: org.secondary_color, accent_color: org.accent_color,
     logo_position: org.logo_position, branding_locked: org.branding_locked, approval_required: org.approval_required,
   });
@@ -43,6 +44,19 @@ function BrandingForm({ org }: { org: Organization }) {
       const asset = await uploadAsset(file, org.id, "logo");
       set("logo_url", asset.public_url);
       toast.success("Logo uploaded — save to apply", { id: t });
+    } catch (e) {
+      toast.error((e as Error).message, { id: t });
+    }
+  };
+
+  const uploadQr = async () => {
+    const file = await pickImage();
+    if (!file) return;
+    const t = toast.loading("Uploading QR code…");
+    try {
+      const asset = await uploadAsset(file, org.id, "qr");
+      set("qr_url", asset.public_url);
+      toast.success("QR code uploaded — save to apply", { id: t });
     } catch (e) {
       toast.error((e as Error).message, { id: t });
     }
@@ -70,6 +84,9 @@ function BrandingForm({ org }: { org: Organization }) {
           <Field label="Name" htmlFor="b-name" required><Input id="b-name" value={form.name} onChange={(e) => set("name", e.target.value)} /></Field>
           <Field label="Short name" htmlFor="b-short"><Input id="b-short" value={form.short_name} onChange={(e) => set("short_name", e.target.value)} /></Field>
           <Field label="Website" htmlFor="b-web"><Input id="b-web" type="url" value={form.website} onChange={(e) => set("website", e.target.value)} placeholder="https://" /></Field>
+          <Field label="Contact phone" htmlFor="b-phone" hint="Shown in the poster footer">
+            <Input id="b-phone" value={form.contact_phone} onChange={(e) => set("contact_phone", e.target.value)} placeholder="+91 844 844 8909" maxLength={40} />
+          </Field>
           <Field label="Address" htmlFor="b-addr"><Textarea id="b-addr" value={form.address} onChange={(e) => set("address", e.target.value)} className="min-h-10" /></Field>
           <div className="sm:col-span-2">
             <p className="mb-2 text-sm font-semibold">Brand colours</p>
@@ -104,6 +121,24 @@ function BrandingForm({ org }: { org: Organization }) {
           </Field>
           <Switch checked={form.branding_locked} onChange={(v) => set("branding_locked", v)} label="Lock branding in the editor" />
           <p className="-mt-2 text-xs text-subtle">When locked, only university administrators can move or change the official logo and institution name.</p>
+          <div className="border-t border-border pt-4">
+            <p className="text-sm font-semibold">Footer QR code</p>
+            <p className="mb-3 text-xs text-subtle">Upload your official QR (e.g. the admissions link). Without one, a QR code is made from the website.</p>
+            <div className="flex items-center gap-3">
+              <div className="grid h-20 w-20 shrink-0 place-items-center rounded-lg bg-white ring-1 ring-border">
+                {form.qr_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={form.qr_url} alt="QR code" className="h-16 w-16 object-contain" />
+                ) : (
+                  <QrCode className="size-8 text-subtle" aria-hidden />
+                )}
+              </div>
+              <div className="flex flex-col gap-2">
+                <Button type="button" variant="secondary" size="sm" onClick={uploadQr}><ImagePlus /> {form.qr_url ? "Replace QR" : "Upload QR"}</Button>
+                {form.qr_url && <Button type="button" variant="ghost" size="sm" onClick={() => set("qr_url", null)}><Trash2 /> Remove</Button>}
+              </div>
+            </div>
+          </div>
           <Switch checked={form.approval_required} onChange={(v) => set("approval_required", v)} label="Require approval before publishing" />
         </CardBody>
       </Card>

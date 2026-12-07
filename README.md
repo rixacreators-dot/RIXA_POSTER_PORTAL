@@ -13,7 +13,7 @@ Campus Canvas AI turns faculty and student achievements into professional, on-br
 3. [Requirements](#requirements)
 4. [Installation](#installation)
 5. [Environment variables](#environment-variables)
-6. [Supabase setup](#supabase-setup)
+6. [Database and storage setup](#database-and-storage-setup)
 7. [Running](#running)
 8. [Deployment (Vercel)](#deployment-vercel)
 9. [Roles and permissions](#roles-and-permissions)
@@ -65,7 +65,7 @@ Campus Canvas AI turns faculty and student achievements into professional, on-br
 - **Gallery:** filters for school, department, status, date range, search, "mine" and favourites, with pagination.
 - **Administration:**
   - Organizations, schools and departments, with logos.
-  - Users: invite, roles, activation, removal.
+  - Users: invite (by email, or a copyable one-time link), roles, password-reset links, activation, removal.
   - Branding and approval policy.
   - Design themes and templates.
   - AI providers, limits, budget and 30-day usage/cost.
@@ -79,9 +79,9 @@ Campus Canvas AI turns faculty and student achievements into professional, on-br
 | Frontend | Next.js 16 (App Router, Cache Components), React 19, TypeScript, Tailwind CSS v4, Framer Motion, Lucide |
 | Canvas | Fabric.js 7 (editor and client-side rendering), jsPDF |
 | Backend | Next.js route handlers (`src/app/api/**`), Zod validation, `after()` background jobs |
-| Database | Supabase Postgres with row-level security on every table |
-| Auth | Supabase Auth (email/password, invites, password reset) |
-| Storage | Supabase Storage bucket `poster-assets` |
+| Database | PostgreSQL 13+ via [postgres.js](https://github.com/porsager/postgres); plain SQL migrations in `db/migrations` |
+| Auth | Built in: scrypt password hashes, httpOnly session cookies, one-time invite and reset links; optional email through Resend |
+| Storage | Cloudflare R2 (S3-compatible, signed with aws4fetch); a local folder in development |
 | AI | Anthropic Claude (official SDK, structured outputs) or OpenAI-compatible models for briefs; OpenAI Images or Stability AI for artwork |
 
 Posters are stored as **renderer-agnostic JSON layers** (`poster_layers`), not as flat images. The same document drives the gallery thumbnails, the editor and the exports. A poster is never baked into a bitmap until someone exports it.
@@ -89,7 +89,8 @@ Posters are stored as **renderer-agnostic JSON layers** (`poster_layers`), not a
 ## Requirements
 
 - Node.js 20.9 or newer (developed on Node 26)
-- A Supabase project (the free tier is fine)
+- A PostgreSQL 13+ database (or `npm run db:dev` for an embedded local one)
+- A Cloudflare R2 bucket for production image storage
 - Optional: an Anthropic, OpenAI and/or Stability AI API key
 
 ## Installation
@@ -107,11 +108,14 @@ Every variable is documented in [`.env.example`](.env.example).
 
 | Variable | Required | Notes |
 |---|---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | yes | Project Settings → API |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | yes | Anon/publishable key, safe in the browser (protected by RLS) |
-| `SUPABASE_SERVICE_ROLE_KEY` | yes for generation and invites | **Server only.** Never prefix with `NEXT_PUBLIC_` |
-| `SUPABASE_STORAGE_BUCKET` | no | Default `poster-assets` |
-| `NEXT_PUBLIC_SITE_URL` | yes in production | Used in auth email links |
+| `DATABASE_URL` | yes | `postgres://user:password@host:5432/db` |
+| `DATABASE_SSL` | no | `require` for most hosted databases |
+| `DATABASE_POOL_MAX`, `DATABASE_PREPARE` | no | Pool size (default 10). Set `DATABASE_PREPARE=false` behind a transaction-mode pooler |
+| `NEXT_PUBLIC_SITE_URL` | yes in production | Base URL used in invite and reset links |
+| `ALLOW_PUBLIC_SIGNUP` | no | `false` = invitation only after the first account (default `true`) |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PUBLIC_URL` | yes in production | **Server only.** Cloudflare R2 image storage |
+| `LOCAL_STORAGE` | no | `true` keeps uploads on the server disk (`.uploads/`) when R2 is not configured. For single-server installs and local testing of a production build |
+| `RESEND_API_KEY`, `EMAIL_FROM` | no | Sends invite and reset emails. Without them, admins copy the links |
 | `LLM_PROVIDER` | no | `anthropic` \| `openai` \| `none` |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | no | Default model `claude-opus-5-5` |
 | `OPENAI_API_KEY`, `OPENAI_LLM_MODEL`, `OPENAI_BASE_URL` | no | Any OpenAI-compatible endpoint |
@@ -120,20 +124,40 @@ Every variable is documented in [`.env.example`](.env.example).
 | `COST_PER_*` | no | Used for cost estimates in usage reports |
 | `MAX_UPLOAD_MB`, `GENERATION_RATE_LIMIT_PER_HOUR` | no | Limits |
 
-API keys are read only on the server. They are never stored in the database, never returned by the API, and never bundled into client code. The admin screen shows only whether each key is configured.
+API keys, database credentials and R2 credentials are read only on the server. They are never stored in the database, never returned by the API, and never bundled into client code. The admin screen shows only whether each key is configured.
 
-## Supabase setup
+## Database and storage setup
 
-1. **Create a project** at <https://supabase.com/dashboard>.
-2. **Run the schema.** Open the SQL editor and run, in order:
-   - `supabase/migrations/20261205000001_initial_schema.sql`: enums, tables, indexes, triggers, helper functions, RLS policies and the storage bucket.
-   - `supabase/seed.sql`: the global design themes and the platform AI defaults. It has an optional sample university, commented out.
+### 1. PostgreSQL
 
-   With the Supabase CLI you can instead run `supabase link` and then `supabase db push`, followed by `psql "$DATABASE_URL" -f supabase/seed.sql`.
-3. **Set auth URLs.** In Authentication → URL Configuration:
-   - Site URL: `http://localhost:3000` (or your production URL).
-   - Redirect URLs: add `http://localhost:3000/auth/callback` and `https://<your-domain>/auth/callback`.
-4. **Sign up.** The **first account becomes the super administrator.** In Administration they can create the university, add schools and departments, upload logos, and invite everyone else.
+Use any PostgreSQL 13 or newer: your own server, Neon, Railway, Amazon RDS, and so on. Set `DATABASE_URL` in `.env.local` (and `DATABASE_SSL=require` if your host needs it), then run:
+
+```bash
+npm run db:seed      # applies db/migrations/*.sql in order, then db/seed.sql
+```
+
+- `db/migrations/0001_initial_schema.sql`: enums, tables (including `users`, `sessions` and `auth_tokens`), indexes, triggers and helper functions.
+- `db/seed.sql`: the global design themes and the platform AI defaults. It has an optional sample university, commented out.
+
+Applied migrations are recorded in `schema_migrations`. Later upgrades only need `npm run db:migrate`.
+
+**No Postgres installed?** `npm run db:dev` starts an embedded PostgreSQL (PGlite) on port 5433 that keeps its data in `.pgdata/`. Use `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/postgres` with `DATABASE_POOL_MAX=1`. It is for development and testing only.
+
+### 2. Cloudflare R2
+
+1. In the Cloudflare dashboard → R2, create a bucket (e.g. `campus-canvas-assets`).
+2. Under the bucket's Settings, enable public access: either the `r2.dev` URL or, better, a custom domain. Put that URL in `R2_PUBLIC_URL`.
+3. Add a CORS policy so the browser can draw stored images onto the canvas for export:
+   ```json
+   [{ "AllowedOrigins": ["https://<your-domain>", "http://localhost:3000"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["*"], "MaxAgeSeconds": 86400 }]
+   ```
+4. R2 → Manage API tokens → create a token with **Object Read & Write** for the bucket. Copy the Access Key ID and Secret Access Key into `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`, and your account id into `R2_ACCOUNT_ID`.
+
+Files are stored under `<organization-id>/<folder>/<random-name>`. In development without R2, uploads go to `.uploads/` and are served from `/api/files/…`. In production, uploads are refused until R2 is configured, unless you set `LOCAL_STORAGE=true` (files then live on that one server's disk).
+
+### 3. First account
+
+Open the app and sign up. The **first account becomes the super administrator.** In Administration they can create the university, add schools and departments, upload logos, and invite everyone else. Without email configured, inviting someone shows a one-time link to send them (valid 7 days). The same applies to password-reset links (valid 2 hours).
 
 The seed file is generated from the design catalog. If you change themes in `src/modules/poster-engine/catalog.ts`, regenerate it with `npm run db:seed:generate`.
 
@@ -145,16 +169,17 @@ npm run typecheck    # next typegen + tsc --noEmit
 npm run lint
 npm run build && npm start
 node scripts/engine-check.mjs   # offline design-engine checks (no DB/AI needed)
+npm run db:migrate   # apply new migrations
 ```
 
-If the Supabase variables are missing, every page redirects to **`/setup`**, a step-by-step guide. API routes answer `503` with an explanation.
+If `DATABASE_URL` is missing, every page redirects to **`/setup`**, a step-by-step guide. API routes answer `503` with an explanation.
 
 ## Deployment (Vercel)
 
 1. Push the repository to GitHub and import it in Vercel. The framework is detected automatically.
 2. Add every variable from `.env.example` in Project → Settings → Environment Variables. Set `NEXT_PUBLIC_SITE_URL` to your production URL.
-3. Add `https://<your-domain>/auth/callback` to the Supabase redirect URLs.
-4. Deploy.
+3. Run `npm run db:seed` once against the production database (from your machine or a CI step).
+4. Add your production domain to the R2 bucket's CORS policy, then deploy.
 
 Generation runs after the response through `after()`, with `maxDuration = 300` on the generate route. Plans whose function limit is below 300 s cap it automatically, so use a plan that allows long functions if you generate 8 AI-artwork concepts at once. A job that stops reporting progress for 6 minutes is marked failed, and the wizard offers a retry.
 
@@ -171,7 +196,7 @@ Any other Node host works with `npm run build && npm start`.
 | Faculty / Staff | organization | Create posters, edit their own, submit for review |
 | Designer / Creative Team | organization | Manage templates/themes; edit approved and published designs |
 
-The same rules hold in two places: the API (`src/lib/auth/permissions.ts`) and Postgres RLS (`can_view_project`, `can_edit_project`, `can_review_project`, …). A client that bypasses the UI still cannot read or change data outside its scope.
+Authorization is enforced on the server for every request: `src/lib/auth/permissions.ts` checks single records, and list queries filter with matching SQL functions (`can_view_project`, `can_edit_project`, `can_review_project`). The browser never talks to the database, so a client that bypasses the UI still cannot read or change data outside its scope.
 
 ## How generation works
 
@@ -190,12 +215,14 @@ When no AI keys are set, when providers are `none`, or when an administrator tur
 
 ## Security
 
-- RLS on every table. SECURITY DEFINER helpers set a fixed `search_path`.
-- The service-role key is used only in server code (`server-only` imports).
+- The browser has no database or storage access. Every read and write goes through API routes that check the session and the caller's permissions, and queries are parameterised.
+- Passwords are hashed with scrypt. Sessions are random 256-bit tokens in an httpOnly, SameSite=Lax cookie; only their SHA-256 hash is stored. Invite and reset links are single-use, expire, and only their hashes are stored. Changing or resetting a password and deactivating an account sign out other sessions.
+- Login is rate-limited per IP and per email, and unknown emails take the same time as wrong passwords.
+- Database, R2 and AI credentials are used only in server code (`server-only` imports).
 - Uploads are validated by magic bytes (PNG, JPEG, WebP; SVG only for logos and only after sanitisation checks), checked against a size limit, and stored under organization-scoped paths.
 - Rate limits for generation, uploads and comments live in a database table, with an in-memory fallback.
 - Locked branding is enforced at save time on the server, not just in the editor UI.
-- Saves use optimistic concurrency (`expectedVersion` returns 409 on conflict) in an atomic RPC.
+- Saves use optimistic concurrency (`expectedVersion` returns 409 on conflict) inside a transaction.
 - Security headers are set in `next.config.ts`. Redirect targets are restricted to same-origin paths.
 - `.env*` files are git-ignored, except `.env.example`.
 
@@ -207,7 +234,6 @@ src/
     (app)/            authenticated pages: dashboard, create-poster, gallery, approvals, poster-editor, admin, settings
     (auth)/           login, signup, forgot/reset password
     api/              REST API (see docs/API.md)
-    auth/callback/    Supabase code exchange
     setup/            configuration guide
   components/         ui primitives, shell, wizard, editor, poster previews, admin panels, charts
   modules/
@@ -216,12 +242,12 @@ src/
     approval/         workflow state machine and service
     posters/          queries
     analytics/        dashboard metrics
-  lib/                env, Supabase clients, auth/session/permissions, API helpers, validation, storage
-  proxy.ts            session refresh and route guard (Next 16 "proxy", formerly middleware)
-supabase/
-  migrations/         schema, RLS, functions, storage
+  lib/                env, db (postgres.js), auth (sessions, passwords, tokens, permissions), API helpers, validation, storage (R2 / local), email
+  proxy.ts            setup and sign-in redirects (Next 16 "proxy", formerly middleware)
+db/
+  migrations/         SQL schema and functions
   seed.sql            generated global themes and AI defaults
-scripts/              seed generator, offline engine checks
+scripts/              migrate, embedded dev database, seed generator, offline engine checks
 docs/                 API reference and testing report
 ```
 

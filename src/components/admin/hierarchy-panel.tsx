@@ -9,10 +9,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
-import { Field, Input } from "@/components/ui/input";
+import { Field, Input, Select } from "@/components/ui/input";
 import { useApi } from "@/hooks/use-api";
 import { api, uploadAsset } from "@/lib/api/client";
 import { canManageOrganization } from "@/lib/auth/permissions";
+import { SCHOOL_OPTIONS, departmentOptionsFor } from "@/lib/constants/schools";
 import type { Department, School } from "@/types/database";
 import { cn, slugify } from "@/utils/cn";
 
@@ -117,6 +118,68 @@ function Schools({ orgId, canManage }: { orgId: string; canManage: boolean }) {
   const [busy, setBusy] = React.useState(false);
 
   const school = schools.data?.find((s) => s.id === selected) ?? schools.data?.[0] ?? null;
+  const existingSchools = new Set((schools.data ?? []).map((s) => s.name.trim().toLowerCase()));
+  const remainingSchools = SCHOOL_OPTIONS.filter((n) => !existingSchools.has(n.toLowerCase()));
+  const [customSchool, setCustomSchool] = React.useState(false);
+  const isSchoolForm = edit?.kind === "school";
+  // Department presets exist only for some schools (see src/lib/constants/schools.ts).
+  const deptGroups = departmentOptionsFor(school?.name);
+  const existingDepts = new Set((departments.data ?? []).filter((d) => d.school_id === school?.id).map((d) => d.name.trim().toLowerCase()));
+  const allPresetDepts = deptGroups?.flatMap((g) => g.departments) ?? [];
+  const remainingDepts = allPresetDepts.filter((n) => !existingDepts.has(n.toLowerCase()));
+  const isDeptPresetForm = edit?.kind === "department" && !!deptGroups;
+  const openAddDepartment = () => {
+    setCustomSchool(!!deptGroups && remainingDepts.length === 0);
+    setEdit({ kind: "department", name: deptGroups ? remainingDepts[0] ?? "" : "" });
+  };
+  const openRenameDepartment = (id: string, name: string) => {
+    setCustomSchool(!!deptGroups && !allPresetDepts.includes(name));
+    setEdit({ kind: "department", id, name });
+  };
+  const addAllDepartments = async () => {
+    if (!school) return;
+    setBusy(true);
+    let added = 0;
+    try {
+      for (const name of remainingDepts) {
+        await api("/api/departments", { method: "POST", json: { school_id: school.id, name } });
+        added += 1;
+      }
+      toast.success(`${added} department${added === 1 ? "" : "s"} added`);
+      setEdit(null);
+    } catch (e) {
+      toast.error(`${added} added, then: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
+  const openAddSchool = () => {
+    setCustomSchool(remainingSchools.length === 0);
+    setEdit({ kind: "school", name: remainingSchools[0] ?? "" });
+  };
+  const openRenameSchool = (id: string, name: string) => {
+    setCustomSchool(!(SCHOOL_OPTIONS as readonly string[]).includes(name));
+    setEdit({ kind: "school", id, name });
+  };
+
+  const addAllSchools = async () => {
+    setBusy(true);
+    let added = 0;
+    try {
+      for (const name of remainingSchools) {
+        await api("/api/schools", { method: "POST", json: { organization_id: orgId, name } });
+        added += 1;
+      }
+      toast.success(`${added} school${added === 1 ? "" : "s"} added`);
+      setEdit(null);
+    } catch (e) {
+      toast.error(`${added} added, then: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
   const depts = (departments.data ?? []).filter((d) => d.school_id === school?.id);
 
   const reload = () => {
@@ -187,7 +250,7 @@ function Schools({ orgId, canManage }: { orgId: string; canManage: boolean }) {
       {canManage && (
         <span className="flex shrink-0 gap-0.5 opacity-60 group-hover:opacity-100">
           <IconBtn label={`Upload logo for ${item.name}`} onClick={() => uploadLogo(kind, item.id)}><ImagePlus /></IconBtn>
-          <IconBtn label={`Rename ${item.name}`} onClick={() => setEdit({ kind, id: item.id, name: item.name })}><Pencil /></IconBtn>
+          <IconBtn label={`Rename ${item.name}`} onClick={() => (kind === "school" ? openRenameSchool(item.id, item.name) : openRenameDepartment(item.id, item.name))}><Pencil /></IconBtn>
           <IconBtn label={`Delete ${item.name}`} onClick={() => setDel({ kind, id: item.id, name: item.name })}><Trash2 /></IconBtn>
         </span>
       )}
@@ -197,15 +260,15 @@ function Schools({ orgId, canManage }: { orgId: string; canManage: boolean }) {
   return (
     <div className="grid gap-6 md:grid-cols-2">
       <Card>
-        <CardHeader title="Schools" action={canManage && <Button size="sm" variant="secondary" onClick={() => setEdit({ kind: "school", name: "" })}><Plus /> Add</Button>} />
+        <CardHeader title="Schools" action={canManage && <Button size="sm" variant="secondary" onClick={openAddSchool}><Plus /> Add</Button>} />
         <CardBody>
           {schools.loading ? <Skeleton className="h-40 w-full" /> : schools.data?.length ? (
             <ul className="space-y-1">{schools.data.map((s) => <Row key={s.id} kind="school" item={s} active={s.id === school?.id} onClick={() => setSelected(s.id)} />)}</ul>
-          ) : <EmptyState title="No schools yet" description="Add schools such as School of Computing." />}
+          ) : <EmptyState title="No schools yet" description="Use Add to pick a school from the list." />}
         </CardBody>
       </Card>
       <Card>
-        <CardHeader title={school ? `Departments · ${school.name}` : "Departments"} action={canManage && school && <Button size="sm" variant="secondary" onClick={() => setEdit({ kind: "department", name: "" })}><Plus /> Add</Button>} />
+        <CardHeader title={school ? `Departments · ${school.name}` : "Departments"} action={canManage && school && <Button size="sm" variant="secondary" onClick={openAddDepartment}><Plus /> Add</Button>} />
         <CardBody>
           {departments.loading ? <Skeleton className="h-40 w-full" /> : !school ? <p className="text-sm text-muted">Add a school first.</p> : depts.length ? (
             <ul className="space-y-1">{depts.map((d) => <Row key={d.id} kind="department" item={d} />)}</ul>
@@ -213,8 +276,89 @@ function Schools({ orgId, canManage }: { orgId: string; canManage: boolean }) {
         </CardBody>
       </Card>
 
-      <Dialog open={!!edit} onClose={() => setEdit(null)} title={`${edit?.id ? "Rename" : "Add"} ${edit?.kind ?? ""}`} footer={<><Button variant="ghost" onClick={() => setEdit(null)}>Cancel</Button><Button onClick={save} loading={busy} disabled={!edit?.name.trim()}>Save</Button></>}>
-        <Field label="Name" htmlFor="h-name" required><Input id="h-name" value={edit?.name ?? ""} onChange={(e) => setEdit((x) => x && { ...x, name: e.target.value })} autoFocus /></Field>
+      <Dialog
+        open={!!edit}
+        onClose={() => setEdit(null)}
+        title={`${edit?.id ? "Rename" : "Add"} ${edit?.kind ?? ""}`}
+        footer={
+          <>
+            {isSchoolForm && !edit?.id && remainingSchools.length > 1 && (
+              <Button variant="secondary" className="mr-auto" onClick={addAllSchools} loading={busy}>Add all {remainingSchools.length}</Button>
+            )}
+            {isDeptPresetForm && !edit?.id && remainingDepts.length > 1 && (
+              <Button variant="secondary" className="mr-auto" onClick={addAllDepartments} loading={busy}>Add all {remainingDepts.length}</Button>
+            )}
+            <Button variant="ghost" onClick={() => setEdit(null)}>Cancel</Button>
+            <Button onClick={save} loading={busy} disabled={!edit?.name.trim()}>Save</Button>
+          </>
+        }
+      >
+        {isSchoolForm ? (
+          <div className="space-y-4">
+            <Field label="School" htmlFor="h-school" required>
+              <Select
+                id="h-school"
+                value={customSchool ? "__other" : edit?.name ?? ""}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "__other") {
+                    setCustomSchool(true);
+                    setEdit((x) => x && { ...x, name: "" });
+                  } else {
+                    setCustomSchool(false);
+                    setEdit((x) => x && { ...x, name: v });
+                  }
+                }}
+              >
+                {(edit?.id ? SCHOOL_OPTIONS.filter((n) => n === edit.name || !existingSchools.has(n.toLowerCase())) : remainingSchools).map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+                <option value="__other">Other…</option>
+              </Select>
+            </Field>
+            {customSchool && (
+              <Field label="School name" htmlFor="h-name" required>
+                <Input id="h-name" value={edit?.name ?? ""} onChange={(e) => setEdit((x) => x && { ...x, name: e.target.value })} autoFocus placeholder="Type the school name" />
+              </Field>
+            )}
+          </div>
+        ) : isDeptPresetForm && deptGroups ? (
+          <div className="space-y-4">
+            <Field label={`Department · ${school?.name ?? ""}`} htmlFor="h-dept" required>
+              <Select
+                id="h-dept"
+                value={customSchool ? "__other" : edit?.name ?? ""}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "__other") {
+                    setCustomSchool(true);
+                    setEdit((x) => x && { ...x, name: "" });
+                  } else {
+                    setCustomSchool(false);
+                    setEdit((x) => x && { ...x, name: v });
+                  }
+                }}
+              >
+                {deptGroups.map((g) => {
+                  const items = g.departments.filter((n) => n === edit?.name || !existingDepts.has(n.toLowerCase()));
+                  return items.length ? (
+                    <optgroup key={g.label} label={g.label}>
+                      {items.map((n) => <option key={n} value={n}>{n}</option>)}
+                    </optgroup>
+                  ) : null;
+                })}
+                <option value="__other">Other…</option>
+              </Select>
+            </Field>
+            {customSchool && (
+              <Field label="Department name" htmlFor="h-name" required>
+                <Input id="h-name" value={edit?.name ?? ""} onChange={(e) => setEdit((x) => x && { ...x, name: e.target.value })} autoFocus placeholder="Type the department name" />
+              </Field>
+            )}
+          </div>
+        ) : (
+          <Field label="Name" htmlFor="h-name" required><Input id="h-name" value={edit?.name ?? ""} onChange={(e) => setEdit((x) => x && { ...x, name: e.target.value })} autoFocus /></Field>
+        )}
       </Dialog>
       <ConfirmDialog open={!!del} onClose={() => setDel(null)} onConfirm={remove} loading={busy} danger title={`Delete ${del?.name}?`} description={del?.kind === "school" ? "Its departments are deleted too. Posters keep their content but lose the link." : "Posters keep their content but lose the link to this department."} confirmLabel="Delete" />
     </div>

@@ -8,9 +8,9 @@ const inter = Inter({ variable: "--font-inter", subsets: ["latin"] });
 const display = Space_Grotesk({ variable: "--font-display", subsets: ["latin"], weight: ["500", "600", "700"] });
 
 export const metadata: Metadata = {
-  title: { default: "Campus Canvas AI", template: "%s · Campus Canvas AI" },
-  description: "Every Achievement Deserves a Unique Design. AI-powered university appreciation posters by RIXA AI STUDIO.",
-  applicationName: "Campus Canvas AI",
+  title: { default: "RIXA AI STUDIO", template: "%s · RIXA AI STUDIO" },
+  description: "Every Achievement Deserves a Unique Design. AI-powered university appreciation posters.",
+  applicationName: "RIXA AI STUDIO",
 };
 
 export const viewport: Viewport = { themeColor: "#0a1438", width: "device-width", initialScale: 1 };

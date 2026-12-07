@@ -38,6 +38,8 @@ export type Organization = {
   logo_position: "top_left" | "top_right" | "top_center" | "bottom_footer";
   branding_locked: boolean;
   approval_required: boolean;
+  contact_phone: string | null;
+  qr_url: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -94,9 +96,9 @@ export type PosterContentRow = {
   id: string;
   project_id: string;
   poster_title: string;
-  person_name: string;
+  person_name: string | null;
   designation: string | null;
-  achievement_title: string;
+  achievement_title: string | null;
   achievement_description: string | null;
   award_name: string | null;
   event_name: string | null;
@@ -105,6 +107,16 @@ export type PosterContentRow = {
   school_name: string | null;
   department_name: string | null;
   additional_info: string | null;
+  poster_type: "achievement" | "admission";
+  person_role: "student" | "staff" | null;
+  register_number: string | null;
+  programme_title: string | null;
+  programme_subtitle: string | null;
+  highlights: string[];
+  tagline: string | null;
+  academic_year: string | null;
+  contact_phone: string | null;
+  website: string | null;
 };
 
 export type PosterGeneration = {

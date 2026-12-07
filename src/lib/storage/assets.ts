@@ -1,7 +1,9 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { serverEnv } from "@/lib/env";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { ApiError } from "@/lib/api/http";
+import { isLocalStorageEnabled, isR2Configured } from "@/lib/env";
+import { localDelete, localPut } from "./local";
+import { r2Delete, r2PublicUrl, r2Put } from "./r2";
 
 export type AllowedMime = "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml" | "application/pdf";
 
@@ -67,18 +69,35 @@ export function imageSize(bytes: Uint8Array, mime: AllowedMime): { width: number
   return null;
 }
 
+/**
+ * Objects are stored in Cloudflare R2 (S3-compatible) under organization-scoped keys:
+ *   <organizationId>/<folder>/<yyyy-mm>/<uuid>.<ext>
+ * Without R2, files go to ./.uploads and are served by /api/files/<key>: always in
+ * development, and in production only with LOCAL_STORAGE=true.
+ */
 export async function storeFile(organizationId: string, folder: string, bytes: Uint8Array, mime: AllowedMime) {
-  const bucket = serverEnv().storageBucket;
-  const path = `${organizationId}/${folder}/${new Date().toISOString().slice(0, 7)}/${randomUUID()}.${EXT[mime]}`;
-  const admin = createAdminClient();
-  const { error } = await admin.storage.from(bucket).upload(path, bytes, { contentType: mime, cacheControl: "31536000", upsert: false });
-  if (error) throw new Error(`Storage upload failed: ${error.message}`);
-  const { data } = admin.storage.from(bucket).getPublicUrl(path);
-  return { path, publicUrl: data.publicUrl };
+  const key = `${organizationId}/${folder}/${new Date().toISOString().slice(0, 7)}/${randomUUID()}.${EXT[mime]}`;
+  if (isR2Configured()) {
+    await r2Put(key, bytes, mime);
+    return { path: key, publicUrl: r2PublicUrl(key) };
+  }
+  if (!isLocalStorageEnabled()) {
+    throw new ApiError(503, "Image storage isn't set up yet. An administrator needs to add the Cloudflare R2 settings (R2_*) to the server, or set LOCAL_STORAGE=true for a single-server install.");
+  }
+  await localPut(key, bytes);
+  return { path: key, publicUrl: `/api/files/${key}` };
 }
 
 export async function removeFiles(paths: string[]) {
   if (paths.length === 0) return;
-  const { error } = await createAdminClient().storage.from(serverEnv().storageBucket).remove(paths);
-  if (error) console.warn("[storage] remove failed", error.message);
+  await Promise.all(
+    paths.map(async (key) => {
+      try {
+        if (isR2Configured()) await r2Delete(key);
+        else await localDelete(key);
+      } catch (err) {
+        console.warn("[storage] remove failed", key, (err as Error).message);
+      }
+    }),
+  );
 }

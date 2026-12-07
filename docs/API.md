@@ -1,6 +1,6 @@
 # Campus Canvas AI · API reference
 
-All endpoints are Next.js route handlers under `/api`. They authenticate with the Supabase session cookie that the app sets at sign-in. Every database query also runs under the caller's row-level security, so an endpoint can never return data outside the caller's scope, even if the handler code had a bug.
+All endpoints are Next.js route handlers under `/api`. They authenticate with the httpOnly `cc_session` cookie set by the sign-in endpoints below. Each handler checks the caller's role and scope before touching data, and list endpoints filter in SQL with the same rules (`can_view_project`, `can_review_project`), so a request can never return data outside the caller's scope.
 
 ## Conventions
 
@@ -26,7 +26,7 @@ All endpoints are Next.js route handlers under `/api`. They authenticate with th
 | 409 | Conflict: duplicate record, referenced record, or stale `expectedVersion` |
 | 413 / 415 | Upload too large / unsupported file type |
 | 429 | Rate limit exceeded; wait and retry |
-| 503 | Supabase or the service-role key is not configured |
+| 503 | `DATABASE_URL` is not configured, or (in production) R2 storage is not configured for an upload |
 
 IDs are UUIDs. Dates are `YYYY-MM-DD`; timestamps are ISO 8601.
 
@@ -37,9 +37,27 @@ IDs are UUIDs. Dates are `YYYY-MM-DD`; timestamps are ISO 8601.
 | Generations | Organization setting (default 30/hour) |
 | Briefs | 30/hour |
 | Artwork regeneration | 12/hour |
+| Sign-in | 30 per 15 minutes per IP, 10 per 15 minutes per email |
+| Password-reset emails | 10/hour per IP |
 | Uploads | 80 per 10 minutes |
 | Comments | 60 per 10 minutes |
 | Thumbnails | 120 per 10 minutes |
+
+---
+
+## Authentication
+
+| Endpoint | Body | Notes |
+|---|---|---|
+| `POST /api/auth/signup` | `{ fullName, email, password }` | Creates the account and signs in (**201**, `{ signedIn, superAdmin }`). The first account becomes super administrator. Afterwards, returns 403 when `ALLOW_PUBLIC_SIGNUP=false` |
+| `POST /api/auth/login` | `{ email, password }` | Sets the session cookie (30 days). 401 for a wrong email or password, 403 for a deactivated account |
+| `POST /api/auth/logout` | — | Deletes the session |
+| `POST /api/auth/forgot-password` | `{ email }` | Emails a reset link when email is configured. Answers the same way whether or not the account exists: `{ emailEnabled }` |
+| `GET /api/auth/token?token=` | — | Checks an invite or reset link without using it: `{ purpose: "invite" \| "reset", email, fullName }` |
+| `POST /api/auth/reset-password` | `{ token, password }` | Uses an invite or reset link once, sets the password, signs out every other session and signs in |
+| `POST /api/auth/change-password` | `{ currentPassword, newPassword }` | Signed in. Signs out the user's other sessions |
+
+Passwords need at least 8 characters.
 
 ---
 
@@ -203,11 +221,12 @@ Multipart form fields:
 |---|---|
 | `file` | The image |
 | `organizationId` | Organization the file belongs to |
-| `kind` | `person \| achievement \| event \| supporting \| logo \| background` |
+| `kind` | `person_photo \| achievement_photo \| event_photo \| supporting \| logo \| background` |
 | `projectId` | Optional |
 
 - The file type is detected from its bytes, not the file name. PNG, JPEG and WebP are accepted; SVG is accepted only for `logo`, and only without scripts or external references.
 - Maximum size is `MAX_UPLOAD_MB` (default 10 MB).
+- Files are stored in Cloudflare R2 (in development without R2, in `.uploads/`, served from `/api/files/…`).
 - Returns **201** with `{ id, public_url, width, height, original_name, … }`.
 
 ---
@@ -241,9 +260,10 @@ Multipart form fields:
 
 | Endpoint | Notes |
 |---|---|
-| `GET /api/admin/users?organizationId=` | Members with profiles, memberships and roles |
-| `POST /api/admin/users` | `{ email, fullName, organizationId, role, schoolId?, departmentId? }`: invites by email (service role) or attaches an existing account |
-| `PATCH /api/admin/users/:id` | `{ organizationId, isActive?, schoolId?, departmentId? }`: deactivation also bans sign-in |
+| `GET /api/admin/users?organizationId=` | Members with memberships and roles. `pending: true` means the invitation hasn't been accepted yet |
+| `POST /api/admin/users` | `{ email, fullName, organizationId, role, schoolId?, departmentId? }`: attaches an existing account, or creates one without a password and issues a 7-day invite link. Returns `{ userId, invited, emailed, inviteLink }`; `inviteLink` is set only when the email could not be sent, for the admin to pass on |
+| `POST /api/admin/users/:id/reset-link` | `{ organizationId }`: a new invite link (if the invitation is pending) or a 2-hour password-reset link. Returns `{ purpose, emailed, link }` (`link` only when not emailed). Org admins can do this only for people whose organizations they all manage, and never for super administrators |
+| `PATCH /api/admin/users/:id` | `{ organizationId, isActive?, schoolId?, departmentId? }`: deactivation blocks sign-in and ends all the person's sessions (same account-control rule as reset links) |
 | `DELETE /api/admin/users/:id?organizationId=` | Removes the membership and the roles in that org |
 | `POST /api/admin/roles` | `{ userId, role, organizationId?, schoolId?, departmentId? }`: dean needs a school, HOD needs a department, `super_admin` is global (super admin only) |
 | `DELETE /api/admin/roles?id=` | Revokes a role |
@@ -251,6 +271,6 @@ Multipart form fields:
 | `PUT /api/admin/ai-settings` | `{ organization_id \| null, llm_provider, llm_model?, image_provider, image_model?, force_demo_mode, max_concepts, monthly_budget_usd?, generations_per_hour }`. **No API keys are ever accepted or stored here** |
 | `GET /api/admin/activity?organizationId=&action=&page=` | Audit log, 50 per page |
 | `GET /api/admin/storage?organizationId=&kind=` | `{ byKind, totalBytes, totalFiles, recent[] }` |
-| `DELETE /api/admin/storage?id=` | Deletes the file from storage and its record |
+| `DELETE /api/admin/storage?id=` | Deletes the file from R2 and its record. 409 if a poster layer or an official logo still uses it |
 | `GET /api/analytics/dashboard?organizationId=` | `{ totals, monthly[12], departments[], recentActivity[], favorites[], statusBreakdown }` |
 | `PUT /api/profile` | `{ full_name, designation?, default_organization_id? }` |

@@ -1,16 +1,14 @@
 import "server-only";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Sql } from "@/lib/db";
 import { DEFAULT_AI_SETTINGS, type AiSettings } from "./providers";
 
+type Row = AiSettings & { organization_id: string | null; monthly_budget_usd: string | number | null };
+
 /** Organization settings override the platform default row; both override built-in defaults. */
-export async function loadAiSettings(admin: SupabaseClient, organizationId: string): Promise<AiSettings & { scope: "organization" | "platform" | "default" }> {
-  const { data } = await admin
-    .from("ai_provider_settings")
-    .select("*")
-    .or(`organization_id.eq.${organizationId},organization_id.is.null`);
-  const org = data?.find((r) => r.organization_id === organizationId);
-  const platform = data?.find((r) => r.organization_id === null);
-  const row = org ?? platform;
+export async function loadAiSettings(sql: Sql, organizationId: string): Promise<AiSettings & { scope: "organization" | "platform" | "default" }> {
+  const rows = await sql<Row[]>`select * from ai_provider_settings where organization_id = ${organizationId} or organization_id is null`;
+  const org = rows.find((r) => r.organization_id === organizationId);
+  const row = org ?? rows.find((r) => r.organization_id === null);
   if (!row) return { ...DEFAULT_AI_SETTINGS, scope: "default" };
   return {
     llm_provider: row.llm_provider,
@@ -25,23 +23,17 @@ export async function loadAiSettings(admin: SupabaseClient, organizationId: stri
   };
 }
 
-export async function monthToDateCost(admin: SupabaseClient, organizationId: string) {
-  const start = new Date();
-  start.setUTCDate(1);
-  start.setUTCHours(0, 0, 0, 0);
-  const { data } = await admin.from("poster_generations").select("cost_usd").eq("organization_id", organizationId).gte("created_at", start.toISOString());
-  return (data ?? []).reduce((sum, r) => sum + Number(r.cost_usd ?? 0), 0);
+export async function monthToDateCost(sql: Sql, organizationId: string) {
+  const [row] = await sql<{ total: string | null }[]>`
+    select coalesce(sum(cost_usd), 0) as total from poster_generations
+    where organization_id = ${organizationId} and created_at >= date_trunc('month', now())`;
+  return Number(row?.total ?? 0);
 }
 
-export async function disabledThemeKeys(admin: SupabaseClient, organizationId: string) {
-  const { data } = await admin
-    .from("design_themes")
-    .select("key, organization_id, is_active")
-    .or(`organization_id.eq.${organizationId},organization_id.is.null`);
-  const rows = data ?? [];
-  // an organization-level row overrides the global row for the same key
-  const byKey = new Map<string, boolean>();
-  rows.filter((r) => r.organization_id === null).forEach((r) => byKey.set(r.key, r.is_active));
-  rows.filter((r) => r.organization_id !== null).forEach((r) => byKey.set(r.key, r.is_active));
-  return [...byKey.entries()].filter(([, active]) => !active).map(([key]) => key);
+/** Theme keys disabled for the organization: disabled on the platform, or disabled by the organization. */
+export async function disabledThemeKeys(sql: Sql, organizationId: string) {
+  const rows = await sql<{ key: string }[]>`
+    select distinct key from design_themes
+    where is_active = false and (organization_id is null or organization_id = ${organizationId})`;
+  return rows.map((r) => r.key);
 }

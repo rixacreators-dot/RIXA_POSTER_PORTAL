@@ -28,7 +28,7 @@ type DesignResponse = {
   permissions: { canEdit: boolean; canUnlockBranding: boolean };
 };
 
-const BRANDING_ROLES = new Set(["official_logo", "school_logo", "department_logo", "organization_name"]);
+const BRANDING_ROLES = new Set(["official_logo", "school_logo", "department_logo", "organization_name", "qr_code"]);
 const HISTORY_LIMIT = 60;
 
 const layerIcon = (type: string) => (type === "text" ? Type : type === "image" ? ImageIcon : type === "background" ? LayersIcon : Square);
@@ -902,7 +902,7 @@ function ExportDialog({ open, onClose, designId, name, width, height, getLayers 
         const pw = pdf.internal.pageSize.getWidth();
         const ph = pdf.internal.pageSize.getHeight();
         pdf.addImage(dataUrl, "JPEG", 0, 0, pw, ph, undefined, "FAST");
-        pdf.setProperties({ title: name, creator: "Campus Canvas AI" });
+        pdf.setProperties({ title: name, creator: "RIXA AI STUDIO" });
         pdf.save(`${file}.pdf`);
       } else {
         const a = document.createElement("a");

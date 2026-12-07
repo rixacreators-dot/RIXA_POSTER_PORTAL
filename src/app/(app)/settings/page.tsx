@@ -1,6 +1,6 @@
 "use client";
 
-import { Save } from "lucide-react";
+import { KeyRound, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -48,7 +48,7 @@ export default function SettingsPage() {
             <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
               <Field label="Full name" htmlFor="name" required><Input id="name" value={fullName} onChange={(e) => setFullName(e.target.value)} maxLength={120} required /></Field>
               <Field label="Designation" htmlFor="designation"><Input id="designation" value={designation} onChange={(e) => setDesignation(e.target.value)} maxLength={160} placeholder="e.g. Assistant Professor" /></Field>
-              <Field label="Email" htmlFor="email" hint="Managed by your sign-in provider"><Input id="email" value={user.email ?? ""} disabled /></Field>
+              <Field label="Email" htmlFor="email" hint="Ask an administrator to change your email"><Input id="email" value={user.email ?? ""} disabled /></Field>
               <Field label="Default organization" htmlFor="org">
                 <Select id="org" value={defaultOrg} onChange={(e) => setDefaultOrg(e.target.value)} disabled={organizations.length === 0}>
                   <option value="">None</option>
@@ -59,6 +59,7 @@ export default function SettingsPage() {
             </form>
           </CardBody>
         </Card>
+        <PasswordCard />
         <Card>
           <CardHeader title="Your roles" description="Assigned by your administrator" />
           <CardBody>
@@ -78,5 +79,37 @@ export default function SettingsPage() {
         </Card>
       </div>
     </>
+  );
+}
+
+function PasswordCard() {
+  const [currentPassword, setCurrentPassword] = React.useState("");
+  const [newPassword, setNewPassword] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api("/api/auth/change-password", { method: "POST", json: { currentPassword, newPassword } });
+      toast.success("Password changed. Your other devices were signed out.");
+      setCurrentPassword("");
+      setNewPassword("");
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader title="Password" />
+      <CardBody>
+        <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+          <Field label="Current password" htmlFor="cur-pw" required><Input id="cur-pw" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required /></Field>
+          <Field label="New password" htmlFor="new-pw" hint="At least 8 characters" required><Input id="new-pw" type="password" autoComplete="new-password" minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required /></Field>
+          <div className="sm:col-span-2"><Button type="submit" loading={busy} disabled={!currentPassword || newPassword.length < 8}><KeyRound /> Change password</Button></div>
+        </form>
+      </CardBody>
+    </Card>
   );
 }

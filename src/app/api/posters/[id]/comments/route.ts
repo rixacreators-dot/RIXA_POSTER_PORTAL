@@ -1,32 +1,31 @@
-import { ApiError, dbError, ok, parseBody, requireApiUser, withApi } from "@/lib/api/http";
+import { ApiError, assertUuid, ok, parseBody, requireApiUser, withApi } from "@/lib/api/http";
 import { enforceRateLimit } from "@/lib/api/rate-limit";
-import { canReviewProject } from "@/lib/auth/permissions";
+import { canReviewProject, canViewProject } from "@/lib/auth/permissions";
+import { loadProjectAccess } from "@/lib/db/helpers";
 import { commentSchema } from "@/lib/validation/schemas";
 
 type Ctx = RouteContext<"/api/posters/[id]/comments">;
 
 export const GET = withApi(async (_req, ctx: Ctx) => {
-  const { id } = await ctx.params;
-  const { supabase } = await requireApiUser();
-  const { data, error } = await supabase.from("approval_comments").select("*").eq("project_id", id).order("created_at");
-  dbError(error);
-  return ok(data ?? []);
+  const id = assertUuid((await ctx.params).id, "Poster");
+  const { user, sql } = await requireApiUser();
+  const project = await loadProjectAccess(sql, id);
+  if (!canViewProject(user, project)) throw new ApiError(404, "Poster not found.");
+  return ok(await sql`select * from approval_comments where project_id = ${id} order by created_at`);
 });
 
 export const POST = withApi(async (req, ctx: Ctx) => {
-  const { id } = await ctx.params;
-  const { user, supabase } = await requireApiUser();
+  const id = assertUuid((await ctx.params).id, "Poster");
+  const { user, sql } = await requireApiUser();
   await enforceRateLimit(`comment:${user.id}`, 60, 600);
   const body = await parseBody(req, commentSchema);
-  const { data: project } = await supabase.from("poster_projects").select("id, organization_id, school_id, department_id, created_by").eq("id", id).maybeSingle();
-  if (!project) throw new ApiError(404, "Poster not found.");
+  const project = await loadProjectAccess(sql, id);
+  if (!canViewProject(user, project)) throw new ApiError(404, "Poster not found.");
   if (body.isRevisionRequest && !canReviewProject(user, project)) throw new ApiError(403, "Only reviewers can request revisions.");
-  const { data: request } = await supabase.from("approval_requests").select("id").eq("project_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle();
-  const { data, error } = await supabase
-    .from("approval_comments")
-    .insert({ project_id: id, organization_id: project.organization_id, author_id: user.id, body: body.body, is_revision_request: body.isRevisionRequest, approval_request_id: request?.id ?? null })
-    .select()
-    .single();
-  dbError(error, "Could not post the comment.");
-  return ok(data, { status: 201 });
+  const [row] = await sql`
+    insert into approval_comments (project_id, organization_id, author_id, body, is_revision_request, approval_request_id)
+    values (${id}, ${project.organization_id}, ${user.id}, ${body.body}, ${body.isRevisionRequest},
+            (select id from approval_requests where project_id = ${id} order by created_at desc limit 1))
+    returning *`;
+  return ok(row, { status: 201 });
 });

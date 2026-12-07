@@ -1,79 +1,89 @@
-import { ApiError, dbError, ok, parseBody, requireApiUser, searchParams, withApi } from "@/lib/api/http";
+import { ApiError, isUuid, ok, parseBody, requireApiUser, searchParams, withApi } from "@/lib/api/http";
 import { logActivity } from "@/lib/api/activity";
+import { enforceRateLimit } from "@/lib/api/rate-limit";
 import { adminOrgIds, canManageOrganization } from "@/lib/auth/permissions";
-import { publicEnv } from "@/lib/env";
-import { createAdminClient, hasServiceRole } from "@/lib/supabase/admin";
+import { issueAuthToken } from "@/lib/auth/tokens";
+import { appLink, sendEmail } from "@/lib/email";
 import { inviteSchema } from "@/lib/validation/schemas";
 
-/** Members of an organization with their roles (?organizationId=). Super admins may omit it. */
+/** Members of an organization with their roles (?organizationId=). Super admins may omit it to list every account. */
 export const GET = withApi(async (req) => {
-  const { user, supabase } = await requireApiUser();
+  const { user, sql } = await requireApiUser();
   const organizationId = searchParams(req).get("organizationId");
-  if (!user.isSuperAdmin && (!organizationId || !canManageOrganization(user, organizationId))) {
-    if (!organizationId && adminOrgIds(user).length === 0) throw new ApiError(403, "Administrator access required.");
-    if (organizationId) throw new ApiError(403, "Administrator access required for this organization.");
-  }
+  if (organizationId && (!isUuid(organizationId) || !canManageOrganization(user, organizationId))) throw new ApiError(403, "Administrator access required for this organization.");
+  if (!organizationId && !user.isSuperAdmin && adminOrgIds(user).length === 0) throw new ApiError(403, "Administrator access required.");
   const orgIds = organizationId ? [organizationId] : user.isSuperAdmin ? null : adminOrgIds(user);
 
-  let membersQuery = supabase.from("organization_members").select("id, organization_id, user_id, school_id, department_id, created_at");
-  if (orgIds) membersQuery = membersQuery.in("organization_id", orgIds);
-  const { data: members, error } = await membersQuery.limit(2000);
-  dbError(error);
-
-  let userIds = [...new Set((members ?? []).map((m) => m.user_id))];
-  if (!orgIds && user.isSuperAdmin) {
-    const { data: all } = await supabase.from("profiles").select("id").limit(2000);
-    userIds = [...new Set([...userIds, ...(all ?? []).map((p) => p.id)])];
-  }
-  if (userIds.length === 0) return ok([]);
-
-  const [{ data: profiles }, { data: roles }] = await Promise.all([
-    supabase.from("profiles").select("id, email, full_name, designation, is_active, created_at").in("id", userIds),
-    supabase.from("user_roles").select("*").in("user_id", userIds),
+  const people = orgIds
+    ? await sql`
+        select u.id, u.email, u.full_name, u.designation, u.is_active, u.created_at, u.last_login_at, (u.password_hash is null) as pending
+        from users u where exists (select 1 from organization_members m where m.user_id = u.id and m.organization_id = any(${orgIds}::uuid[]))
+        order by u.full_name nulls last, u.email limit 2000`
+    : await sql`
+        select u.id, u.email, u.full_name, u.designation, u.is_active, u.created_at, u.last_login_at, (u.password_hash is null) as pending
+        from users u order by u.full_name nulls last, u.email limit 2000`;
+  if (people.length === 0) return ok([]);
+  const ids = people.map((p) => p.id as string);
+  const [members, roles] = await Promise.all([
+    sql`select id, organization_id, user_id, school_id, department_id, created_at from organization_members
+        where user_id = any(${ids}::uuid[]) ${orgIds ? sql`and organization_id = any(${orgIds}::uuid[])` : sql``}`,
+    sql`select * from user_roles where user_id = any(${ids}::uuid[]) ${orgIds ? sql`and (organization_id is null or organization_id = any(${orgIds}::uuid[]))` : sql``}`,
   ]);
-  return ok(
-    (profiles ?? []).map((p) => ({
-      ...p,
-      memberships: (members ?? []).filter((m) => m.user_id === p.id),
-      roles: (roles ?? []).filter((r) => r.user_id === p.id && (!orgIds || r.organization_id === null || orgIds.includes(r.organization_id))),
-    })),
-  );
+  return ok(people.map((p) => ({ ...p, memberships: members.filter((m) => m.user_id === p.id), roles: roles.filter((r) => r.user_id === p.id) })));
 });
 
-/** Invite a user by email (or attach an existing account) to an organization with a role. */
+/**
+ * Add a person to an organization with a role. New emails get an account with no
+ * password and a one-time invite link (emailed when email is configured, otherwise
+ * returned so the administrator can share it).
+ */
 export const POST = withApi(async (req) => {
-  const { user, supabase } = await requireApiUser();
+  const { user, sql } = await requireApiUser();
+  await enforceRateLimit(`invite:${user.id}`, 60, 3600);
   const body = await parseBody(req, inviteSchema);
   if (!canManageOrganization(user, body.organizationId)) throw new ApiError(403, "Only university administrators can add members.");
-  if (!hasServiceRole()) throw new ApiError(503, "Inviting users needs SUPABASE_SERVICE_ROLE_KEY on the server.");
   if (body.role === "dean" && !body.schoolId) throw new ApiError(400, "A dean must be assigned to a school.");
   if (body.role === "hod" && !body.departmentId) throw new ApiError(400, "An HOD must be assigned to a department.");
 
-  const admin = createAdminClient();
-  const { data: existing } = await admin.from("profiles").select("id").ilike("email", body.email).maybeSingle();
-  let userId = existing?.id as string | undefined;
-  let invited = false;
-  if (!userId) {
-    const { data, error } = await admin.auth.admin.inviteUserByEmail(body.email, {
-      data: { full_name: body.fullName },
-      redirectTo: `${publicEnv.siteUrl}/auth/callback?next=/settings`,
-    });
-    if (error || !data.user) throw new ApiError(400, `Could not invite this email: ${error?.message ?? "unknown error"}`);
-    userId = data.user.id;
-    invited = true;
-  }
-
-  const { error: memberErr } = await admin.from("organization_members").upsert(
-    { organization_id: body.organizationId, user_id: userId, school_id: body.schoolId ?? null, department_id: body.departmentId ?? null },
-    { onConflict: "organization_id,user_id" },
-  );
-  dbError(memberErr, "Could not add the membership.");
-  const { error: roleErr } = await supabase.from("user_roles").insert({
-    user_id: userId, role: body.role, organization_id: body.organizationId,
-    school_id: body.role === "dean" ? body.schoolId : null, department_id: body.role === "hod" ? body.departmentId : null,
+  const result = await sql.begin(async (tx) => {
+    if (body.schoolId) {
+      const [s] = await tx`select 1 from schools where id = ${body.schoolId} and organization_id = ${body.organizationId}`;
+      if (!s) throw new ApiError(400, "School does not belong to this organization.");
+    }
+    if (body.departmentId) {
+      const [d] = await tx`select 1 from departments where id = ${body.departmentId} and organization_id = ${body.organizationId}`;
+      if (!d) throw new ApiError(400, "Department does not belong to this organization.");
+    }
+    let [target] = await tx<{ id: string; password_hash: string | null }[]>`select id, password_hash from users where lower(email) = ${body.email}`;
+    const created = !target;
+    if (!target) {
+      [target] = await tx<{ id: string; password_hash: string | null }[]>`
+        insert into users (email, full_name, default_organization_id) values (${body.email}, ${body.fullName}, ${body.organizationId}) returning id, password_hash`;
+    }
+    await tx`
+      insert into organization_members (organization_id, user_id, school_id, department_id)
+      values (${body.organizationId}, ${target.id}, ${body.schoolId ?? null}, ${body.departmentId ?? null})
+      on conflict (organization_id, user_id) do update set school_id = excluded.school_id, department_id = excluded.department_id`;
+    const [dup] = await tx`
+      select 1 from user_roles where user_id = ${target.id} and role = ${body.role} and organization_id = ${body.organizationId}
+        and school_id is not distinct from ${body.role === "dean" ? body.schoolId ?? null : null}::uuid
+        and department_id is not distinct from ${body.role === "hod" ? body.departmentId ?? null : null}::uuid`;
+    if (!dup) {
+      await tx`
+        insert into user_roles (user_id, role, organization_id, school_id, department_id)
+        values (${target.id}, ${body.role}, ${body.organizationId}, ${body.role === "dean" ? body.schoolId ?? null : null}, ${body.role === "hod" ? body.departmentId ?? null : null})`;
+    }
+    const token = target.password_hash === null ? await issueAuthToken(tx, target.id, "invite") : null;
+    return { userId: target.id, created, token };
   });
-  if (roleErr && roleErr.code !== "23505") dbError(roleErr, "Could not assign the role.");
 
-  await logActivity(supabase, { organizationId: body.organizationId, actorId: user.id, action: invited ? "user.invited" : "user.added", entityType: "user", entityId: userId, metadata: { email: body.email, role: body.role } });
-  return ok({ userId, invited }, { status: 201 });
+  let inviteLink: string | null = null;
+  let emailed = false;
+  if (result.token) {
+    const url = appLink(`/reset-password?token=${result.token}`);
+    emailed = await sendEmail(body.email, "You're invited to RIXA AI STUDIO", `Welcome, ${body.fullName}`, `${user.fullName} added you to RIXA AI STUDIO. Choose a password to activate your account. The link expires in 7 days.`, { label: "Activate my account", url });
+    if (!emailed) inviteLink = url;
+  }
+  await logActivity({ organizationId: body.organizationId, actorId: user.id, action: result.token ? "user.invited" : "user.added", entityType: "user", entityId: result.userId, metadata: { email: body.email, role: body.role } });
+  return ok({ userId: result.userId, invited: !!result.token, emailed, inviteLink }, { status: 201 });
 });

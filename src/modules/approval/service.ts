@@ -1,101 +1,81 @@
 import "server-only";
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { ApiError, dbError } from "@/lib/api/http";
+import { ApiError } from "@/lib/api/http";
 import { logActivity } from "@/lib/api/activity";
 import { canReviewProject, type SessionUser } from "@/lib/auth/permissions";
+import type { Queryable, Sql } from "@/lib/db";
+import { loadProjectAccess } from "@/lib/db/helpers";
 import type { PosterStatus } from "@/types/database";
 import { canTransition } from "./workflow";
 
-async function loadProject(supabase: SupabaseClient, id: string) {
-  const { data, error } = await supabase.from("poster_projects").select("id, organization_id, school_id, department_id, created_by, status, title, selected_design_id").eq("id", id).maybeSingle();
-  dbError(error);
-  if (!data) throw new ApiError(404, "Poster not found.");
-  return data as { id: string; organization_id: string; school_id: string | null; department_id: string | null; created_by: string; status: PosterStatus; title: string; selected_design_id: string | null };
+function ensure(from: string, to: PosterStatus) {
+  if (!canTransition(from as PosterStatus, to)) throw new ApiError(409, `A poster that is "${from.replace("_", " ")}" cannot be moved to "${to.replace("_", " ")}".`);
 }
 
-function ensure(from: PosterStatus, to: PosterStatus) {
-  if (!canTransition(from, to)) throw new ApiError(409, `A poster that is "${from.replace("_", " ")}" cannot be moved to "${to.replace("_", " ")}".`);
+async function openRequest(sql: Queryable, projectId: string) {
+  const [row] = await sql<{ id: string }[]>`
+    select id from approval_requests where project_id = ${projectId} and status in ('pending', 'under_review')
+    order by created_at desc limit 1`;
+  return row?.id;
 }
 
-async function setStatus(supabase: SupabaseClient, id: string, patch: Record<string, unknown>) {
-  const { data, error } = await supabase.from("poster_projects").update(patch).eq("id", id).select("id, status").maybeSingle();
-  dbError(error, "Could not update the poster status.");
-  if (!data) throw new ApiError(403, "You do not have permission to change this poster.");
-}
-
-async function openRequest(supabase: SupabaseClient, projectId: string) {
-  const { data } = await supabase
-    .from("approval_requests")
-    .select("id")
-    .eq("project_id", projectId)
-    .in("status", ["pending", "under_review"])
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  return data?.id as string | undefined;
-}
-
-export async function submitForReview(supabase: SupabaseClient, user: SessionUser, projectId: string, designId?: string, note?: string | null) {
-  const p = await loadProject(supabase, projectId);
+export async function submitForReview(sql: Sql, user: SessionUser, projectId: string, designId?: string, note?: string | null) {
+  const p = await loadProjectAccess(sql, projectId);
   if (p.created_by !== user.id && !canReviewProject(user, p)) throw new ApiError(403, "Only the poster's creator can submit it for review.");
   ensure(p.status, "submitted");
   const chosen = designId ?? p.selected_design_id;
   if (!chosen) throw new ApiError(400, "Select a design concept before submitting for review.");
-  const { data: design } = await supabase.from("poster_designs").select("id").eq("id", chosen).eq("project_id", projectId).maybeSingle();
+  const [design] = await sql`select id from poster_designs where id = ${chosen} and project_id = ${projectId}`;
   if (!design) throw new ApiError(400, "That design does not belong to this poster.");
 
-  await setStatus(supabase, projectId, { status: "submitted", selected_design_id: chosen });
-  const { data: request, error } = await supabase
-    .from("approval_requests")
-    .insert({ project_id: projectId, organization_id: p.organization_id, design_id: chosen, requested_by: user.id, status: "pending", decision_note: note ?? null })
-    .select("id")
-    .single();
-  dbError(error, "Could not create the approval request.");
-  if (note) await supabase.from("approval_comments").insert({ approval_request_id: request!.id, project_id: projectId, organization_id: p.organization_id, author_id: user.id, body: note });
-  await logActivity(supabase, { organizationId: p.organization_id, actorId: user.id, action: "poster.submitted", entityType: "poster_project", entityId: projectId, metadata: { designId: chosen } });
-  return { status: "submitted" as const, requestId: request!.id };
+  const requestId = await sql.begin(async (tx) => {
+    await tx`update poster_projects set status = 'submitted', selected_design_id = ${chosen} where id = ${projectId}`;
+    const [req] = await tx<{ id: string }[]>`
+      insert into approval_requests (project_id, organization_id, design_id, requested_by, status, note)
+      values (${projectId}, ${p.organization_id}, ${chosen}, ${user.id}, 'pending', ${note ?? null}) returning id`;
+    if (note) await tx`insert into approval_comments (approval_request_id, project_id, organization_id, author_id, body) values (${req.id}, ${projectId}, ${p.organization_id}, ${user.id}, ${note})`;
+    return req.id;
+  });
+  await logActivity({ organizationId: p.organization_id, actorId: user.id, action: "poster.submitted", entityType: "poster_project", entityId: projectId, metadata: { designId: chosen, title: p.title } });
+  return { status: "submitted" as const, requestId };
 }
 
-export async function startReview(supabase: SupabaseClient, user: SessionUser, projectId: string) {
-  const p = await loadProject(supabase, projectId);
+export async function startReview(sql: Sql, user: SessionUser, projectId: string) {
+  const p = await loadProjectAccess(sql, projectId);
   if (!canReviewProject(user, p)) throw new ApiError(403, "You are not a reviewer for this poster.");
   ensure(p.status, "under_review");
-  await setStatus(supabase, projectId, { status: "under_review" });
-  const reqId = await openRequest(supabase, projectId);
-  if (reqId) await supabase.from("approval_requests").update({ status: "under_review", reviewer_id: user.id }).eq("id", reqId);
-  await logActivity(supabase, { organizationId: p.organization_id, actorId: user.id, action: "poster.review_started", entityType: "poster_project", entityId: projectId });
+  await sql.begin(async (tx) => {
+    await tx`update poster_projects set status = 'under_review' where id = ${projectId}`;
+    const reqId = await openRequest(tx, projectId);
+    if (reqId) await tx`update approval_requests set status = 'under_review', reviewer_id = ${user.id} where id = ${reqId}`;
+  });
+  await logActivity({ organizationId: p.organization_id, actorId: user.id, action: "poster.review_started", entityType: "poster_project", entityId: projectId, metadata: { title: p.title } });
   return { status: "under_review" as const };
 }
 
-export async function approve(supabase: SupabaseClient, user: SessionUser, projectId: string, note?: string | null, markOfficial?: boolean) {
-  const p = await loadProject(supabase, projectId);
+export async function approve(sql: Sql, user: SessionUser, projectId: string, note?: string | null, markOfficial?: boolean) {
+  const p = await loadProjectAccess(sql, projectId);
   if (!canReviewProject(user, p)) throw new ApiError(403, "You are not a reviewer for this poster.");
   ensure(p.status, "approved");
-  await setStatus(supabase, projectId, { status: "approved", is_official: Boolean(markOfficial) });
-  const reqId = await openRequest(supabase, projectId);
-  if (reqId) {
-    const { error } = await supabase.from("approval_requests").update({ status: "approved", reviewer_id: user.id, decision_note: note ?? null, decided_at: new Date().toISOString() }).eq("id", reqId);
-    dbError(error);
-  }
-  if (note) await supabase.from("approval_comments").insert({ approval_request_id: reqId ?? null, project_id: projectId, organization_id: p.organization_id, author_id: user.id, body: note });
-  await logActivity(supabase, { organizationId: p.organization_id, actorId: user.id, action: "poster.approved", entityType: "poster_project", entityId: projectId, metadata: { official: Boolean(markOfficial) } });
+  await sql.begin(async (tx) => {
+    await tx`update poster_projects set status = 'approved', is_official = ${Boolean(markOfficial)} where id = ${projectId}`;
+    const reqId = await openRequest(tx, projectId);
+    if (reqId) await tx`update approval_requests set status = 'approved', reviewer_id = ${user.id}, decision_note = ${note ?? null}, decided_at = now() where id = ${reqId}`;
+    if (note) await tx`insert into approval_comments (approval_request_id, project_id, organization_id, author_id, body) values (${reqId ?? null}, ${projectId}, ${p.organization_id}, ${user.id}, ${note})`;
+  });
+  await logActivity({ organizationId: p.organization_id, actorId: user.id, action: "poster.approved", entityType: "poster_project", entityId: projectId, metadata: { official: Boolean(markOfficial), title: p.title } });
   return { status: "approved" as const };
 }
 
-export async function reject(supabase: SupabaseClient, user: SessionUser, projectId: string, note: string, requestChanges: boolean) {
-  const p = await loadProject(supabase, projectId);
+export async function reject(sql: Sql, user: SessionUser, projectId: string, note: string, requestChanges: boolean) {
+  const p = await loadProjectAccess(sql, projectId);
   if (!canReviewProject(user, p)) throw new ApiError(403, "You are not a reviewer for this poster.");
   ensure(p.status, "rejected");
-  await setStatus(supabase, projectId, { status: "rejected", is_official: false });
-  const reqId = await openRequest(supabase, projectId);
-  if (reqId) {
-    const { error } = await supabase
-      .from("approval_requests")
-      .update({ status: requestChanges ? "changes_requested" : "rejected", reviewer_id: user.id, decision_note: note, decided_at: new Date().toISOString() })
-      .eq("id", reqId);
-    dbError(error);
-  }
-  await supabase.from("approval_comments").insert({ approval_request_id: reqId ?? null, project_id: projectId, organization_id: p.organization_id, author_id: user.id, body: note, is_revision_request: requestChanges });
-  await logActivity(supabase, { organizationId: p.organization_id, actorId: user.id, action: requestChanges ? "poster.changes_requested" : "poster.rejected", entityType: "poster_project", entityId: projectId });
+  await sql.begin(async (tx) => {
+    await tx`update poster_projects set status = 'rejected', is_official = false where id = ${projectId}`;
+    const reqId = await openRequest(tx, projectId);
+    if (reqId) await tx`update approval_requests set status = ${requestChanges ? "changes_requested" : "rejected"}, reviewer_id = ${user.id}, decision_note = ${note}, decided_at = now() where id = ${reqId}`;
+    await tx`insert into approval_comments (approval_request_id, project_id, organization_id, author_id, body, is_revision_request) values (${reqId ?? null}, ${projectId}, ${p.organization_id}, ${user.id}, ${note}, ${requestChanges})`;
+  });
+  await logActivity({ organizationId: p.organization_id, actorId: user.id, action: requestChanges ? "poster.changes_requested" : "poster.rejected", entityType: "poster_project", entityId: projectId, metadata: { title: p.title } });
   return { status: "rejected" as const };
 }

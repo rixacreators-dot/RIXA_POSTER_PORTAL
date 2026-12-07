@@ -1,6 +1,7 @@
-import { ArrowRight, Brush, CheckCircle2, Layers, Lock, Shuffle, Sparkles, Wand2 } from "lucide-react";
+import { ArrowRight, Brush, CheckCircle2, Layers, Lock, Shuffle, Wand2 } from "lucide-react";
 import Link from "next/link";
 import { buttonVariants } from "@/components/ui/button";
+import { Brand } from "@/components/shell/brand";
 
 const FEATURES = [
   { icon: Wand2, title: "Autonomous design engine", body: "Understands the achievement, picks a category and tone, writes a creative brief, then composes several distinct concepts." },
@@ -18,10 +19,7 @@ export default function Home() {
       <div className="pointer-events-none fixed -right-40 top-1/3 h-[32rem] w-[32rem] animate-float rounded-full bg-violet-600/25 blur-3xl [animation-delay:-7s]" />
 
       <header className="relative mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
-        <Link href="/" className="flex items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-royal-500 via-violet-500 to-fuchsia-400"><Sparkles className="h-4.5 w-4.5" /></span>
-          <span className="font-display text-lg font-bold">Campus Canvas AI</span>
-        </Link>
+        <Brand />
         <nav className="flex items-center gap-2">
           <Link href="/login" className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-white/10">Sign in</Link>
           <Link href="/signup" className={buttonVariants({ size: "sm" })}>Get started</Link>
@@ -35,7 +33,7 @@ export default function Home() {
             Every achievement deserves a <span className="text-gradient">unique design.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg text-slate-300">
-            Enter an achievement once. Campus Canvas AI designs several professional, on-brand appreciation posters, each with a different creative direction, all fully editable.
+            Enter an achievement once. RIXA AI STUDIO designs several professional, on-brand appreciation posters, each with a different creative direction, all fully editable.
           </p>
           <div className="mt-10 flex flex-wrap justify-center gap-3">
             <Link href="/signup" className={buttonVariants({ size: "lg" })}>Create your first poster <ArrowRight /></Link>
@@ -54,7 +52,7 @@ export default function Home() {
         </section>
       </main>
 
-      <footer className="relative border-t border-white/10 py-8 text-center text-xs text-slate-500">Campus Canvas AI · by RIXA AI STUDIO</footer>
+      <footer className="relative border-t border-white/10 py-8 text-center text-xs text-slate-500">© RIXA AI STUDIO</footer>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 /**
- * Regenerates supabase/seed.sql from the design catalog so the database's global
+ * Regenerates db/seed.sql from the design catalog so the database's global
  * theme rows always match the engine. Run: node scripts/generate-seed.mts
  */
 import { writeFileSync } from "node:fs";
@@ -42,5 +42,5 @@ where not exists (select 1 from public.ai_provider_settings where organization_i
 -- select id, d from school, unnest(array['Computer Science and Engineering', 'Information Technology', 'Artificial Intelligence and Data Science']) as d;
 `;
 
-writeFileSync(new URL("../supabase/seed.sql", import.meta.url), sql);
-console.log(`Wrote ${THEMES.length} themes to supabase/seed.sql`);
+writeFileSync(new URL("../db/seed.sql", import.meta.url), sql);
+console.log(`Wrote ${THEMES.length} themes to db/seed.sql`);

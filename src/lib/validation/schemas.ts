@@ -8,6 +8,9 @@ const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a hex colour like #1e3a8a
 const uuid = z.string().uuid();
 const httpsUrl = z.string().trim().url().refine((u) => u.startsWith("https://") || u.startsWith("http://localhost"), "Must be an https URL");
 const optionalUrl = z.preprocess((v) => (v === "" ? null : v), httpsUrl.nullable().optional());
+/** Stored asset URLs: https (R2 public domain) or the development file store. */
+const assetUrl = z.string().trim().max(2048).refine((u) => /^https:\/\/[^\s/]+\/\S*$/.test(u) || u.startsWith("http://localhost") || /^\/api\/files\/[\w./-]+$/.test(u), "Must be an https URL");
+const optionalAssetUrl = z.preprocess((v) => (v === "" ? null : v), assetUrl.nullable().optional());
 
 /* Organization hierarchy ------------------------------------------------ */
 
@@ -15,7 +18,7 @@ export const organizationSchema = z.object({
   name: required("Organization name", 200),
   slug: z.string().trim().toLowerCase().regex(/^[a-z0-9-]{2,80}$/, "Use 2–80 lowercase letters, numbers or dashes"),
   short_name: optionalText(60),
-  logo_url: optionalUrl,
+  logo_url: optionalAssetUrl,
   address: optionalText(500),
   website: optionalUrl,
   primary_color: hex.default("#1e3a8a"),
@@ -24,30 +27,48 @@ export const organizationSchema = z.object({
   logo_position: z.enum(["top_left", "top_right", "top_center", "bottom_footer"]).default("top_left"),
   branding_locked: z.boolean().default(true),
   approval_required: z.boolean().default(false),
+  contact_phone: optionalText(40),
+  qr_url: optionalAssetUrl,
 });
 export const organizationUpdateSchema = organizationSchema.partial();
 
 export const schoolSchema = z.object({
   organization_id: uuid,
   name: required("School name", 200),
-  logo_url: optionalUrl,
+  logo_url: optionalAssetUrl,
 });
 export const schoolUpdateSchema = schoolSchema.omit({ organization_id: true }).partial();
 
 export const departmentSchema = z.object({
   school_id: uuid,
   name: required("Department name", 200),
-  logo_url: optionalUrl,
+  logo_url: optionalAssetUrl,
 });
 export const departmentUpdateSchema = departmentSchema.omit({ school_id: true }).partial();
 
 /* Posters --------------------------------------------------------------- */
 
+/** One bullet per line (or an array); blank lines are dropped. */
+const highlightsField = z.preprocess(
+  (v) => (typeof v === "string" ? v.split(/\r?\n/) : v),
+  z.array(z.string().trim().max(90, "Keep each point under 90 characters")).transform((a) => a.filter(Boolean)).pipe(z.array(z.string()).max(6, "Use at most 6 points")),
+).default([]);
+
 export const posterContentSchema = z.object({
+  posterType: z.enum(["achievement", "admission"]).default("achievement"),
   posterTitle: required("Poster title", 120),
-  personName: required("Person name", 120),
+  personName: text(120).default(""),
+  personRole: z.preprocess((v) => (v === "" ? null : v), z.enum(["student", "staff"]).nullable().optional()),
+  registerNumber: optionalText(40),
   designation: optionalText(160),
-  achievementTitle: required("Achievement title", 240),
+  achievementTitle: text(240).default(""),
+  programmeTitle: optionalText(40),
+  programmeSubtitle: optionalText(120),
+  highlights: highlightsField,
+  tagline: optionalText(80),
+  academicYear: optionalText(20),
+  contactPhone: optionalText(40),
+  website: optionalText(120),
   achievementDescription: optionalText(1200),
   awardName: optionalText(200),
   eventName: optionalText(200),
@@ -56,6 +77,16 @@ export const posterContentSchema = z.object({
   schoolName: optionalText(200),
   departmentName: optionalText(200),
   additionalInfo: optionalText(500),
+}).superRefine((c, ctx) => {
+  const need = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+  if (c.posterType === "admission") {
+    if (!c.programmeTitle) need("programmeTitle", "Programme name is required");
+  } else {
+    if (!c.personName) need("personName", "Person name is required");
+    if (c.personRole === "student" && !c.registerNumber) need("registerNumber", "Register number is required for a student");
+    if (c.personRole === "staff" && !c.designation) need("designation", "Designation is required for staff");
+    if (!c.achievementTitle && !c.achievementDescription) need("achievementDescription", "Add a few lines about the appreciation");
+  }
 });
 
 export const formatSchema = z
@@ -99,7 +130,7 @@ export const projectUpdateSchema = z.object({
 
 /* Layers ---------------------------------------------------------------- */
 
-const safeSrc = z.string().max(2048).refine((s) => s.startsWith("https://") || s.startsWith("http://localhost") || s.startsWith("/"), "Images must be https URLs");
+const safeSrc = assetUrl;
 
 const gradient = z.object({
   type: z.enum(["linear", "radial"]),
@@ -225,3 +256,14 @@ export const profileSchema = z.object({
   designation: optionalText(160),
   default_organization_id: uuid.nullable().optional(),
 });
+
+/* Authentication -------------------------------------------------------- */
+
+const email = z.string().trim().toLowerCase().email("Enter a valid email address").max(254);
+const password = z.string().min(8, "Use at least 8 characters").max(200, "Password is too long");
+
+export const signupSchema = z.object({ fullName: required("Full name", 120), email, password });
+export const loginSchema = z.object({ email, password: z.string().min(1, "Enter your password").max(200) });
+export const forgotPasswordSchema = z.object({ email });
+export const setPasswordSchema = z.object({ token: z.string().min(20).max(100), password });
+export const changePasswordSchema = z.object({ currentPassword: z.string().min(1, "Enter your current password").max(200), newPassword: password });

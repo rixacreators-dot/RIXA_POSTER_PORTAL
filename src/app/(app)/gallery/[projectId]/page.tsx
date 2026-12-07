@@ -22,7 +22,7 @@ type Detail = {
     id: string; title: string; status: string; created_by: string; created_at: string; selected_design_id: string | null; is_official: boolean; category: string | null;
     organization: { id: string; name: string; approval_required: boolean } | null; school: { name: string } | null; department: { name: string } | null;
   };
-  content: Record<string, string | null> | null;
+  content: Record<string, string | string[] | null> | null;
   designs: (ConceptSummary & { generation_id: string; created_at: string; download_count: number })[];
   latestGeneration: { status: string; warnings: string[]; mode: string; cost_usd: number; error: string | null } | null;
   approvals: { id: string; status: string; requested_by: string; reviewer_id: string | null; note: string | null; decision_note: string | null; created_at: string; decided_at: string | null }[];
@@ -32,8 +32,9 @@ type Detail = {
 };
 
 const CONTENT_FIELDS: [string, string][] = [
-  ["person_name", "Person"], ["designation", "Designation"], ["achievement_title", "Achievement"], ["award_name", "Award"], ["event_name", "Event"],
-  ["achievement_date", "Date"], ["school_name", "School"], ["department_name", "Department"], ["achievement_description", "Description"], ["additional_info", "Additional information"],
+  ["programme_title", "Programme"], ["programme_subtitle", "Specialisation"], ["person_name", "Person"], ["register_number", "Register number"], ["designation", "Designation"], ["achievement_title", "Achievement"], ["award_name", "Award"], ["event_name", "Event"],
+  ["achievement_date", "Date"], ["school_name", "School"], ["department_name", "Department"], ["achievement_description", "Appreciation details"], ["highlights", "Highlights"], ["tagline", "Tagline"], ["academic_year", "Academic year"],
+  ["contact_phone", "Contact phone"], ["website", "Website"], ["additional_info", "Additional information"],
 ];
 
 export default function ProjectDetailPage() {
@@ -155,10 +156,10 @@ export default function ProjectDetailPage() {
           <CardHeader title="Poster details" description="Exactly what was entered. The design engine never adds facts." />
           <CardBody>
             <dl className="space-y-3 text-sm">
-              {CONTENT_FIELDS.filter(([k]) => data.content?.[k]).map(([k, label]) => (
+              {CONTENT_FIELDS.filter(([k]) => { const v = data.content?.[k]; return Array.isArray(v) ? v.length > 0 : !!v; }).map(([k, label]) => (
                 <div key={k}>
                   <dt className="text-xs font-semibold uppercase tracking-wider text-subtle">{label}</dt>
-                  <dd className="mt-0.5 whitespace-pre-line">{data.content![k]}</dd>
+                  <dd className="mt-0.5 whitespace-pre-line">{[data.content![k]].flat().join("\n")}</dd>
                 </div>
               ))}
               <div>

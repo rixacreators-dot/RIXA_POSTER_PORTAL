@@ -7,7 +7,7 @@ import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/feedback";
 import { Field, Input } from "@/components/ui/input";
-import { createClient } from "@/lib/supabase/client";
+import { api } from "@/lib/api/client";
 
 const safeNext = (v: string | null) => (v && v.startsWith("/") && !v.startsWith("//") ? v : "/dashboard");
 
@@ -32,9 +32,10 @@ export function LoginForm() {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const { error } = await createClient().auth.signInWithPassword({ email, password });
-    if (error) {
-      setError(error.message === "Invalid login credentials" ? "That email and password don't match an account." : error.message);
+    try {
+      await api("/api/auth/login", { method: "POST", json: { email, password } });
+    } catch (err) {
+      setError((err as Error).message);
       setBusy(false);
       return;
     }
@@ -62,7 +63,6 @@ export function SignupForm() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
-  const [done, setDone] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const router = useRouter();
 
@@ -71,26 +71,15 @@ export function SignupForm() {
     if (password.length < 8) return setError("Use at least 8 characters for your password.");
     setBusy(true);
     setError(null);
-    const { data, error } = await createClient().auth.signUp({
-      email,
-      password,
-      options: { data: { full_name: fullName }, emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard` },
-    });
-    setBusy(false);
-    if (error) return setError(error.message);
-    if (data.session) {
-      router.replace("/dashboard");
-      router.refresh();
-    } else setDone(true);
+    try {
+      await api("/api/auth/signup", { method: "POST", json: { fullName, email, password } });
+    } catch (err) {
+      setBusy(false);
+      return setError((err as Error).message);
+    }
+    router.replace("/dashboard");
+    router.refresh();
   };
-
-  if (done)
-    return (
-      <>
-        <Heading title="Check your email" description={`We sent a confirmation link to ${email}. Open it to finish creating your account.`} />
-        <Link href="/login" className="text-sm font-semibold text-royal-600 hover:underline">Back to sign in</Link>
-      </>
-    );
 
   return (
     <>
@@ -109,22 +98,28 @@ export function SignupForm() {
 
 export function ForgotPasswordForm() {
   const [email, setEmail] = React.useState("");
-  const [sent, setSent] = React.useState(false);
+  const [sent, setSent] = React.useState<null | "email" | "admin">(null);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const { error } = await createClient().auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/auth/callback?next=/reset-password` });
+    setError(null);
+    try {
+      const res = await api<{ emailEnabled: boolean }>("/api/auth/forgot-password", { method: "POST", json: { email } });
+      setSent(res.emailEnabled ? "email" : "admin");
+    } catch (err) {
+      setError((err as Error).message);
+    }
     setBusy(false);
-    if (error) setError(error.message);
-    else setSent(true);
   };
   return (
     <>
       <Heading title="Reset your password" description="We'll email you a link to choose a new password." />
-      {sent ? (
-        <Notice tone="success">If an account exists for {email}, a reset link is on its way.</Notice>
+      {sent === "email" ? (
+        <Notice tone="success">If an account exists for {email}, a reset link is on its way. It expires in 2 hours.</Notice>
+      ) : sent === "admin" ? (
+        <Notice tone="info">Password reset emails aren&apos;t enabled on this installation. Ask your administrator to send you a reset link from Administration → Users.</Notice>
       ) : (
         <>
           {error && <Notice tone="danger" className="mb-4">{error}</Notice>}
@@ -139,27 +134,62 @@ export function ForgotPasswordForm() {
   );
 }
 
+/** Handles both invite links (first password) and password-reset links: /reset-password?token=… */
 export function ResetPasswordForm() {
   const router = useRouter();
+  const token = useSearchParams().get("token") ?? "";
+  const [info, setInfo] = React.useState<{ purpose: "invite" | "reset"; email: string; fullName: string | null } | null>(null);
+  const [linkError, setLinkError] = React.useState<string | null>(token ? null : "This page needs the link from your invitation or reset email.");
   const [password, setPassword] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!token) return;
+    let live = true;
+    api<{ purpose: "invite" | "reset"; email: string; fullName: string | null }>(`/api/auth/token?token=${encodeURIComponent(token)}`)
+      .then((r) => live && setInfo(r))
+      .catch((err: Error) => live && setLinkError(err.message));
+    return () => {
+      live = false;
+    };
+  }, [token]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (password.length < 8) return setError("Use at least 8 characters.");
     setBusy(true);
-    const { error } = await createClient().auth.updateUser({ password });
-    setBusy(false);
-    if (error) return setError(error.message);
+    setError(null);
+    try {
+      await api("/api/auth/reset-password", { method: "POST", json: { token, password } });
+    } catch (err) {
+      setBusy(false);
+      return setError((err as Error).message);
+    }
     router.replace("/dashboard");
+    router.refresh();
   };
+
+  if (linkError)
+    return (
+      <>
+        <Heading title="Link not valid" description={linkError} />
+        <p className="text-sm"><Link href="/forgot-password" className="font-semibold text-royal-600 hover:underline">Request a new reset link</Link> · <Link href="/login" className="font-semibold text-royal-600 hover:underline">Sign in</Link></p>
+      </>
+    );
+  if (!info) return <Heading title="Checking your link…" description="One moment." />;
+
+  const invite = info.purpose === "invite";
   return (
     <>
-      <Heading title="Choose a new password" description="You're signed in from your reset link." />
+      <Heading
+        title={invite ? `Welcome${info.fullName ? `, ${info.fullName}` : ""}` : "Choose a new password"}
+        description={invite ? `Choose a password to activate ${info.email}.` : `Set a new password for ${info.email}.`}
+      />
       {error && <Notice tone="danger" className="mb-4">{error}</Notice>}
       <form onSubmit={submit} className="space-y-4">
-        <Field label="New password" htmlFor="password" hint="At least 8 characters"><Input id="password" type="password" autoComplete="new-password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
-        <Button type="submit" className="w-full" loading={busy}>Update password</Button>
+        <Field label={invite ? "Password" : "New password"} htmlFor="password" hint="At least 8 characters"><Input id="password" type="password" autoComplete="new-password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+        <Button type="submit" className="w-full" loading={busy}>{invite ? "Activate account" : "Update password"}</Button>
       </form>
     </>
   );

@@ -1,15 +1,16 @@
 import "server-only";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Sql } from "@/lib/db";
 import type { BrandingInput, DesignSpec, PosterAssetsInput, PosterContent, PosterFormat, PosterLayer, StylePreference } from "@/types/poster";
-import { aspectFor, buildArtworkPrompt } from "@/modules/ai/artwork";
+import QRCode from "qrcode";
+import { aspectFor } from "@/modules/ai/artwork";
 import { createDesignBrief } from "@/modules/ai/design-brief";
 import { estimateCost, resolveImage, resolveLlm, type AiSettings } from "@/modules/ai/providers";
 import { withRetry } from "@/modules/ai/retry";
 import type { Usage } from "@/modules/ai/types";
 import { storeFile } from "@/lib/storage/assets";
-import { LAYOUTS, THEME_MAP, TYPOGRAPHY } from "./catalog";
-import { composePoster } from "./composer";
-import { selectDirections } from "./variation-engine";
+import { logActivity } from "@/lib/api/activity";
+import { TYPOGRAPHY } from "./catalog";
+import { buildInstitutionalArtworkPrompt, composeInstitutional, INST_LAYOUTS, resolveInstTheme, selectInstitutionalDirections } from "./institutional";
 
 export type GenerationJob = {
   generationId: string;
@@ -30,28 +31,57 @@ export type GenerationJob = {
 
 const IMAGE_CONCURRENCY = 3;
 
-async function update(admin: SupabaseClient, id: string, patch: Record<string, unknown>) {
-  const { error } = await admin.from("poster_generations").update(patch).eq("id", id);
-  if (error) console.error("[generation] status update failed", error.message);
+async function update(sql: Sql, id: string, patch: Record<string, unknown>) {
+  try {
+    await sql`update poster_generations set ${sql(patch as Record<string, never>)} where id = ${id}`;
+  } catch (err) {
+    console.error("[generation] status update failed", (err as Error).message);
+  }
 }
 
-export async function loadBranding(admin: SupabaseClient, organizationId: string, schoolId: string | null, departmentId: string | null): Promise<BrandingInput> {
-  const [{ data: org }, school, dept] = await Promise.all([
-    admin.from("organizations").select("logo_url, primary_color, secondary_color, accent_color, logo_position, branding_locked").eq("id", organizationId).single(),
-    schoolId ? admin.from("schools").select("logo_url").eq("id", schoolId).maybeSingle() : Promise.resolve({ data: null }),
-    departmentId ? admin.from("departments").select("logo_url").eq("id", departmentId).maybeSingle() : Promise.resolve({ data: null }),
-  ]);
+export async function loadBranding(sql: Sql, organizationId: string, schoolId: string | null, departmentId: string | null): Promise<BrandingInput> {
+  const [org] = await sql<{ logo_url: string | null; qr_url: string | null; website: string | null; contact_phone: string | null; primary_color: string; secondary_color: string; accent_color: string; logo_position: BrandingInput["logoPosition"]; branding_locked: boolean; school_logo: string | null; department_logo: string | null }[]>`
+    select o.logo_url, o.qr_url, o.website, o.contact_phone, o.primary_color, o.secondary_color, o.accent_color, o.logo_position, o.branding_locked,
+           (select logo_url from schools where id = ${schoolId}::uuid and organization_id = o.id) as school_logo,
+           (select logo_url from departments where id = ${departmentId}::uuid and organization_id = o.id) as department_logo
+    from organizations o where o.id = ${organizationId}`;
   if (!org) throw new Error("Organization not found");
   return {
     organizationLogoUrl: org.logo_url,
-    schoolLogoUrl: (school.data as { logo_url: string | null } | null)?.logo_url ?? null,
-    departmentLogoUrl: (dept.data as { logo_url: string | null } | null)?.logo_url ?? null,
+    schoolLogoUrl: org.school_logo,
+    departmentLogoUrl: org.department_logo,
     primaryColor: org.primary_color,
     secondaryColor: org.secondary_color,
     accentColor: org.accent_color,
     logoPosition: org.logo_position,
     brandingLocked: org.branding_locked,
+    qrUrl: org.qr_url,
+    website: org.website,
+    contactPhone: org.contact_phone,
   };
+}
+
+/**
+ * The footer QR code: the organization's uploaded QR image, or a QR code generated from
+ * the poster's (or organization's) website. Generated once per run and stored like any upload.
+ */
+async function resolveQr(sql: Sql, job: GenerationJob, branding: BrandingInput, warnings: string[]): Promise<string | null> {
+  if (branding.qrUrl) return branding.qrUrl;
+  const raw = (job.content.website?.trim() || branding.website?.trim() || "");
+  if (!raw) return null;
+  const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const png = await QRCode.toBuffer(url, { type: "png", errorCorrectionLevel: "M", margin: 1, width: 600, color: { dark: "#000000", light: "#ffffff" } });
+    const bytes = new Uint8Array(png);
+    const stored = await storeFile(job.organizationId, "qr", bytes, "image/png");
+    await sql`
+      insert into uploaded_assets (organization_id, project_id, uploaded_by, kind, storage_path, public_url, mime_type, size_bytes, width, height)
+      values (${job.organizationId}, ${job.projectId}, ${job.requestedBy}, 'qr', ${stored.path}, ${stored.publicUrl}, 'image/png', ${bytes.byteLength}, 600, 600)`;
+    return stored.publicUrl;
+  } catch (err) {
+    warnings.push(`The QR code could not be created (${(err as Error).message}); the footer was laid out without it.`);
+    return null;
+  }
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
@@ -70,60 +100,53 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: nu
 
 /**
  * The autonomous design pipeline. Runs after the HTTP response (via `after()`),
- * using the service role because the request that authorized it has finished.
+ * with the server's own database connection; the request that authorized it has finished.
  */
-export async function runGeneration(admin: SupabaseClient, job: GenerationJob) {
+export async function runGeneration(sql: Sql, job: GenerationJob) {
   const usage: Required<Usage> = { inputTokens: 0, outputTokens: 0, images: 0 };
   const warnings: string[] = [];
   const llm = resolveLlm(job.settings);
   const imageProvider = resolveImage(job.settings);
 
   try {
-    await update(admin, job.generationId, { status: "running", progress: 5, stage: "Understanding the achievement", started_at: new Date().toISOString(), attempts: 1 });
+    await update(sql, job.generationId, { status: "running", progress: 5, stage: "Understanding the achievement", started_at: new Date().toISOString(), attempts: 1 });
 
     // 1–4. content understanding, category, tone, creative brief
     const { brief, usage: briefUsage, warnings: briefWarnings } = await createDesignBrief(job.content, llm, job.generationId);
     usage.inputTokens += briefUsage.inputTokens ?? 0;
     usage.outputTokens += briefUsage.outputTokens ?? 0;
     warnings.push(...briefWarnings);
-    await update(admin, job.generationId, { progress: 18, stage: `Design brief ready · ${brief.category.replace(/_/g, " ")}`, category: brief.category });
+    await update(sql, job.generationId, { progress: 18, stage: `Design brief ready · ${brief.category.replace(/_/g, " ")}`, category: brief.category });
 
     // 5. unique directions, avoiding the organization's recent history
-    const { data: recent } = await admin
-      .from("poster_designs")
-      .select("signature")
-      .eq("organization_id", job.organizationId)
-      .order("created_at", { ascending: false })
-      .limit(40);
-    const directions = selectDirections({
-      category: brief.category,
+    const recent = await sql<{ signature: string }[]>`
+      select signature from poster_designs where organization_id = ${job.organizationId} order by created_at desc limit 40`;
+    // Every poster uses the institutional house format; concepts differ in colour theme, layout variant and typography.
+    const directions = selectInstitutionalDirections({
       style: job.style,
       count: job.conceptCount,
-      recentSignatures: (recent ?? []).map((r) => r.signature as string),
-      hasPersonPhoto: job.assets.personPhotos.length + job.assets.achievementPhotos.length + job.assets.eventPhotos.length > 0,
+      recentSignatures: recent.map((r) => r.signature),
       seed: job.generationId,
-      disabledThemes: job.disabledThemes,
-      pinned: job.pinned,
     });
-    await update(admin, job.generationId, { progress: 26, stage: `Selected ${directions.length} distinct creative directions` });
+    await update(sql, job.generationId, { progress: 26, stage: `Selected ${directions.length} distinct creative directions` });
 
     // Wizard-uploaded logos are placed alongside (never instead of) the official logo.
-    const branding = await loadBranding(admin, job.organizationId, job.schoolId, job.departmentId);
+    const branding = await loadBranding(sql, job.organizationId, job.schoolId, job.departmentId);
+    const qrUrl = await resolveQr(sql, job, branding, warnings);
 
     // 6. artwork per concept
     let completed = 0;
     let aiFailures = 0;
     const artwork = await mapLimit(directions, IMAGE_CONCURRENCY, async (direction, i) => {
-      const prompt = buildArtworkPrompt(direction, brief);
+      const prompt = buildInstitutionalArtworkPrompt(direction, brief, job.content);
       if (!imageProvider) return { url: null as string | null, source: llm ? ("procedural" as const) : ("demo" as const), prompt };
       try {
         const result = await withRetry(() => imageProvider.generate(prompt, aspectFor(job.format.width, job.format.height)), { attempts: 3 });
         usage.images += 1;
         const stored = await storeFile(job.organizationId, "artwork", result.bytes, result.mimeType);
-        await admin.from("uploaded_assets").insert({
-          organization_id: job.organizationId, project_id: job.projectId, uploaded_by: job.requestedBy, kind: "artwork",
-          storage_path: stored.path, public_url: stored.publicUrl, mime_type: result.mimeType, size_bytes: result.bytes.byteLength,
-        });
+        await sql`
+          insert into uploaded_assets (organization_id, project_id, uploaded_by, kind, storage_path, public_url, mime_type, size_bytes)
+          values (${job.organizationId}, ${job.projectId}, ${job.requestedBy}, 'artwork', ${stored.path}, ${stored.publicUrl}, ${result.mimeType}, ${result.bytes.byteLength})`;
         return { url: stored.publicUrl, source: "ai" as const, prompt };
       } catch (err) {
         aiFailures += 1;
@@ -131,15 +154,15 @@ export async function runGeneration(admin: SupabaseClient, job: GenerationJob) {
         return { url: null, source: "procedural_fallback" as const, prompt };
       } finally {
         completed += 1;
-        await update(admin, job.generationId, { progress: 26 + Math.round((completed / directions.length) * 54), stage: `Artwork ${completed} of ${directions.length}` });
+        await update(sql, job.generationId, { progress: 26 + Math.round((completed / directions.length) * 54), stage: `Artwork ${completed} of ${directions.length}` });
       }
     });
 
     // 7–9. compose layers, validate hierarchy, persist
-    await update(admin, job.generationId, { progress: 84, stage: "Placing text, logos and photographs" });
+    await update(sql, job.generationId, { progress: 84, stage: "Placing text, logos and photographs" });
     for (let i = 0; i < directions.length; i++) {
       const direction = directions[i];
-      const composed = composePoster({
+      const composed = composeInstitutional({
         width: job.format.width,
         height: job.format.height,
         direction,
@@ -148,53 +171,41 @@ export async function runGeneration(admin: SupabaseClient, job: GenerationJob) {
         branding,
         assets: job.assets,
         artworkUrl: artwork[i].url,
+        qrUrl,
       });
       composed.warnings.forEach((w) => warnings.push(`Concept ${i + 1}: ${w}`));
       const spec: DesignSpec = {
         ...direction,
-        themeName: THEME_MAP[direction.themeKey].name,
-        layoutName: LAYOUTS[direction.layoutKey].name,
+        themeName: resolveInstTheme(direction.themeKey, branding).name,
+        layoutName: INST_LAYOUTS[direction.layoutKey]?.name ?? direction.layoutKey,
         typographyName: TYPOGRAPHY[direction.typographyKey].name,
         brief,
         palette: composed.palette,
         artworkPrompt: artwork[i].prompt,
       };
-      const { data: design, error } = await admin
-        .from("poster_designs")
-        .insert({
-          project_id: job.projectId,
-          generation_id: job.generationId,
+      await sql.begin(async (tx) => {
+        const [design] = await tx<{ id: string }[]>`
+          insert into poster_designs (project_id, generation_id, organization_id, concept_index, name, design_spec, signature, width, height, background_url, artwork_source, created_by)
+          values (${job.projectId}, ${job.generationId}, ${job.organizationId}, ${i}, ${`${spec.themeName} · ${spec.layoutName}`}, ${spec as never}::jsonb,
+                  ${direction.signature}, ${job.format.width}, ${job.format.height}, ${artwork[i].url}, ${artwork[i].source}, ${job.requestedBy})
+          returning id`;
+        const rows = composed.layers.map((layer: PosterLayer, order) => ({
+          design_id: design.id,
           organization_id: job.organizationId,
-          concept_index: i,
-          name: `${spec.themeName} · ${spec.layoutName}`,
-          design_spec: spec,
-          signature: direction.signature,
-          width: job.format.width,
-          height: job.format.height,
-          background_url: artwork[i].url,
-          artwork_source: artwork[i].source,
-          created_by: job.requestedBy,
-        })
-        .select("id")
-        .single();
-      if (error || !design) throw new Error(`Saving concept ${i + 1} failed: ${error?.message}`);
-      const rows = composed.layers.map((layer: PosterLayer, order) => ({
-        design_id: design.id,
-        organization_id: job.organizationId,
-        layer_order: order,
-        type: layer.type,
-        name: layer.name,
-        role: layer.role ?? null,
-        props: layer.props,
-        locked: layer.locked ?? false,
-      }));
-      const { error: layerError } = await admin.from("poster_layers").insert(rows);
-      if (layerError) throw new Error(`Saving layers for concept ${i + 1} failed: ${layerError.message}`);
+          layer_order: order,
+          type: layer.type,
+          name: layer.name,
+          role: layer.role ?? null,
+          props: layer.props as never,
+          locked: layer.locked ?? false,
+        }));
+        if (rows.length) await tx`insert into poster_layers ${tx(rows)}`;
+      });
     }
 
     const partial = aiFailures > 0 || warnings.some((w) => w.startsWith("LLM brief failed"));
     const cost = estimateCost(usage);
-    await update(admin, job.generationId, {
+    await update(sql, job.generationId, {
       status: partial ? "partial" : "succeeded",
       progress: 100,
       stage: partial ? "Completed with warnings" : "Completed",
@@ -204,14 +215,14 @@ export async function runGeneration(admin: SupabaseClient, job: GenerationJob) {
       completed_at: new Date().toISOString(),
       error: aiFailures === directions.length && imageProvider ? "The image provider failed for every concept." : null,
     });
-    await admin.from("poster_projects").update({ status: "generated", category: brief.category }).eq("id", job.projectId);
-    await admin.from("activity_logs").insert({
-      organization_id: job.organizationId, actor_id: job.requestedBy, action: "poster.generated", entity_type: "poster_project", entity_id: job.projectId,
-      metadata: { generationId: job.generationId, concepts: directions.length, mode: llm || imageProvider ? "ai" : "demo", partial, cost },
-    });
+    await sql`
+      update poster_projects set category = ${brief.category},
+        status = case when status in ('draft', 'generated', 'rejected') then 'generated'::poster_status else status end
+      where id = ${job.projectId}`;
+    await logActivity({ organizationId: job.organizationId, actorId: job.requestedBy, action: "poster.generated", entityType: "poster_project", entityId: job.projectId, metadata: { generationId: job.generationId, concepts: directions.length, mode: llm || imageProvider ? "ai" : "demo", partial, cost } }, sql);
   } catch (err) {
     console.error("[generation] failed", err);
-    await update(admin, job.generationId, {
+    await update(sql, job.generationId, {
       status: "failed",
       stage: "Failed",
       error: (err as Error).message.slice(0, 1000),

@@ -1,10 +1,9 @@
 import type { NextConfig } from "next";
 
-const supabaseHost = (() => {
+/** Host of the public R2 bucket URL (r2.dev or a custom domain), for next/image. */
+const r2Host = (() => {
   try {
-    return process.env.NEXT_PUBLIC_SUPABASE_URL
-      ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname
-      : undefined;
+    return process.env.R2_PUBLIC_URL ? new URL(process.env.R2_PUBLIC_URL).hostname : undefined;
   } catch {
     return undefined;
   }
@@ -23,8 +22,8 @@ const nextConfig: NextConfig = {
   },
   images: {
     remotePatterns: [
-      { protocol: "https", hostname: "*.supabase.co" },
-      ...(supabaseHost ? [{ protocol: "https" as const, hostname: supabaseHost }] : []),
+      { protocol: "https", hostname: "*.r2.dev" },
+      ...(r2Host ? [{ protocol: "https" as const, hostname: r2Host }] : []),
     ],
   },
   // Fabric ships an optional node-canvas backend; keep it out of server bundles.

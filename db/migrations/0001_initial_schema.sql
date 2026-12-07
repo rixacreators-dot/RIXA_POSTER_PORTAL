@@ -1,9 +1,9 @@
 -- =====================================================================
--- CAMPUS CANVAS AI — initial schema
+-- CAMPUS CANVAS AI — initial schema (plain PostgreSQL 13+)
 -- Multi-tenant (organization-isolated) poster generation platform.
 -- =====================================================================
 
-create extension if not exists "pgcrypto";
+-- gen_random_uuid() is built in since PostgreSQL 13; no extensions required.
 
 -- ---------------------------------------------------------------------
 -- Enums
@@ -41,6 +41,49 @@ begin
   return new;
 end $$;
 
+
+-- ---------------------------------------------------------------------
+-- Accounts and sessions (the app's own authentication)
+-- ---------------------------------------------------------------------
+create table public.users (
+  id uuid primary key default gen_random_uuid(),
+  email text not null,
+  password_hash text,                 -- null until an invited user sets a password
+  full_name text,
+  designation text,
+  avatar_url text,
+  default_organization_id uuid,       -- FK added after organizations exists
+  is_active boolean not null default true,
+  last_login_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create unique index users_email_idx on public.users (lower(email));
+
+-- Session tokens are random 256-bit values; only their SHA-256 hash is stored.
+create table public.sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  token_hash text not null unique,
+  user_agent text,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+create index sessions_user_idx on public.sessions(user_id);
+create index sessions_expiry_idx on public.sessions(expires_at);
+
+-- One-time tokens for invitations and password resets (hashed, short-lived).
+create table public.auth_tokens (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  purpose text not null check (purpose in ('invite', 'reset')),
+  token_hash text not null unique,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index auth_tokens_user_idx on public.auth_tokens(user_id, purpose);
+
 -- ---------------------------------------------------------------------
 -- Organization hierarchy
 -- ---------------------------------------------------------------------
@@ -59,7 +102,7 @@ create table public.organizations (
     check (logo_position in ('top_left', 'top_right', 'top_center', 'bottom_footer')),
   branding_locked boolean not null default true,
   approval_required boolean not null default false,
-  created_by uuid references auth.users(id) on delete set null,
+  created_by uuid references public.users(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -104,22 +147,11 @@ create trigger departments_sync_org before insert or update of school_id on publ
 -- ---------------------------------------------------------------------
 -- Users, membership, roles
 -- ---------------------------------------------------------------------
-create table public.profiles (
-  id uuid primary key references auth.users(id) on delete cascade,
-  email text,
-  full_name text,
-  designation text,
-  avatar_url text,
-  default_organization_id uuid references public.organizations(id) on delete set null,
-  is_active boolean not null default true,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
 
 create table public.organization_members (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations(id) on delete cascade,
-  user_id uuid not null references auth.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   school_id uuid references public.schools(id) on delete set null,
   department_id uuid references public.departments(id) on delete set null,
   created_at timestamptz not null default now(),
@@ -132,7 +164,7 @@ create index org_members_user_idx on public.organization_members(user_id);
 -- others belong to an organization and optionally a school / department.
 create table public.user_roles (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   role public.app_role not null,
   organization_id uuid references public.organizations(id) on delete cascade,
   school_id uuid references public.schools(id) on delete cascade,
@@ -183,7 +215,7 @@ create table public.design_templates (
   layers jsonb not null default '[]'::jsonb,
   thumbnail_url text,
   is_active boolean not null default true,
-  created_by uuid references auth.users(id) on delete set null,
+  created_by uuid references public.users(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -197,7 +229,7 @@ create table public.poster_projects (
   organization_id uuid not null references public.organizations(id) on delete cascade,
   school_id uuid references public.schools(id) on delete set null,
   department_id uuid references public.departments(id) on delete set null,
-  created_by uuid not null references auth.users(id) on delete cascade,
+  created_by uuid not null references public.users(id) on delete cascade,
   title text not null check (char_length(title) between 2 and 200),
   status public.poster_status not null default 'draft',
   category text,
@@ -238,7 +270,7 @@ create table public.poster_generations (
   id uuid primary key default gen_random_uuid(),
   project_id uuid not null references public.poster_projects(id) on delete cascade,
   organization_id uuid not null references public.organizations(id) on delete cascade,
-  requested_by uuid not null references auth.users(id) on delete cascade,
+  requested_by uuid not null references public.users(id) on delete cascade,
   status public.generation_status not null default 'queued',
   progress int not null default 0 check (progress between 0 and 100),
   stage text not null default 'Queued',
@@ -275,9 +307,10 @@ create table public.poster_designs (
   artwork_source text not null default 'procedural'
     check (artwork_source in ('ai', 'procedural', 'procedural_fallback', 'demo', 'uploaded')),
   thumbnail_url text,
+  thumbnail_path text,                    -- storage key of the cached thumbnail (for cleanup)
   version int not null default 1,
   download_count int not null default 0,
-  created_by uuid references auth.users(id) on delete set null,
+  created_by uuid references public.users(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -307,7 +340,7 @@ create table public.uploaded_assets (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations(id) on delete cascade,
   project_id uuid references public.poster_projects(id) on delete set null,
-  uploaded_by uuid references auth.users(id) on delete set null,
+  uploaded_by uuid references public.users(id) on delete set null,
   kind public.asset_kind not null,
   storage_path text not null unique,
   public_url text not null,
@@ -330,9 +363,10 @@ create table public.approval_requests (
   project_id uuid not null references public.poster_projects(id) on delete cascade,
   organization_id uuid not null references public.organizations(id) on delete cascade,
   design_id uuid references public.poster_designs(id) on delete set null,
-  requested_by uuid not null references auth.users(id) on delete cascade,
-  reviewer_id uuid references auth.users(id) on delete set null,
+  requested_by uuid not null references public.users(id) on delete cascade,
+  reviewer_id uuid references public.users(id) on delete set null,
   status public.approval_status not null default 'pending',
+  note text,                              -- submitter's note to the reviewer
   decision_note text,
   decided_at timestamptz,
   created_at timestamptz not null default now(),
@@ -346,7 +380,7 @@ create table public.approval_comments (
   approval_request_id uuid references public.approval_requests(id) on delete cascade,
   project_id uuid not null references public.poster_projects(id) on delete cascade,
   organization_id uuid not null references public.organizations(id) on delete cascade,
-  author_id uuid not null references auth.users(id) on delete cascade,
+  author_id uuid not null references public.users(id) on delete cascade,
   body text not null check (char_length(body) between 1 and 4000),
   is_revision_request boolean not null default false,
   created_at timestamptz not null default now(),
@@ -359,7 +393,7 @@ create index approval_comments_project_idx on public.approval_comments(project_i
 -- ---------------------------------------------------------------------
 create table public.favorites (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   design_id uuid not null references public.poster_designs(id) on delete cascade,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -369,7 +403,7 @@ create table public.favorites (
 create table public.activity_logs (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid references public.organizations(id) on delete cascade,
-  actor_id uuid references auth.users(id) on delete set null,
+  actor_id uuid references public.users(id) on delete set null,
   action text not null,
   entity_type text not null,
   entity_id uuid,
@@ -404,12 +438,17 @@ create table public.api_rate_limits (
   count int not null default 0
 );
 
+alter table public.users
+  add constraint users_default_org_fk foreign key (default_organization_id)
+  references public.organizations(id) on delete set null;
+
+
 -- updated_at triggers
 do $$
 declare t text;
 begin
   foreach t in array array[
-    'organizations','schools','departments','profiles','organization_members','user_roles',
+    'users','organizations','schools','departments','organization_members','user_roles',
     'design_themes','design_templates','poster_projects','poster_content','poster_generations',
     'poster_designs','poster_layers','uploaded_assets','approval_requests','approval_comments',
     'favorites','activity_logs','ai_provider_settings'
@@ -418,33 +457,36 @@ begin
   end loop;
 end $$;
 
+
 -- ---------------------------------------------------------------------
--- Authorization helpers (SECURITY DEFINER to avoid RLS recursion)
+-- Authorization predicates. The application authorizes every request in
+-- code; list queries reuse these functions so visibility rules live in
+-- exactly one place:  where public.can_view_project(p.id, $user_id)
 -- ---------------------------------------------------------------------
-create or replace function public.is_super_admin()
-returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.user_roles where user_id = auth.uid() and role = 'super_admin');
+create or replace function public.is_super_admin(uid uuid)
+returns boolean language sql stable as $$
+  select exists (select 1 from public.user_roles where user_id = uid and role = 'super_admin');
 $$;
 
-create or replace function public.is_org_member(org uuid)
-returns boolean language sql stable security definer set search_path = public as $$
-  select public.is_super_admin()
-      or exists (select 1 from public.organization_members where organization_id = org and user_id = auth.uid());
+create or replace function public.is_org_member(org uuid, uid uuid)
+returns boolean language sql stable as $$
+  select public.is_super_admin(uid)
+      or exists (select 1 from public.organization_members where organization_id = org and user_id = uid);
 $$;
 
-create or replace function public.has_org_role(org uuid, roles public.app_role[])
-returns boolean language sql stable security definer set search_path = public as $$
-  select public.is_super_admin()
+create or replace function public.has_org_role(org uuid, roles public.app_role[], uid uuid)
+returns boolean language sql stable as $$
+  select public.is_super_admin(uid)
       or exists (select 1 from public.user_roles
-                 where user_id = auth.uid() and organization_id = org and role = any(roles));
+                 where user_id = uid and organization_id = org and role = any(roles));
 $$;
 
 -- Reviewer = university admin of the org, dean of the project's school, or HOD of its department.
-create or replace function public.can_review_project(pid uuid)
-returns boolean language sql stable security definer set search_path = public as $$
-  select public.is_super_admin() or exists (
+create or replace function public.can_review_project(pid uuid, uid uuid)
+returns boolean language sql stable as $$
+  select public.is_super_admin(uid) or exists (
     select 1 from public.poster_projects p
-    join public.user_roles r on r.user_id = auth.uid() and r.organization_id = p.organization_id
+    join public.user_roles r on r.user_id = uid and r.organization_id = p.organization_id
     where p.id = pid and (
       r.role = 'university_admin'
       or (r.role = 'dean' and r.school_id = p.school_id)
@@ -453,44 +495,35 @@ returns boolean language sql stable security definer set search_path = public as
   );
 $$;
 
-create or replace function public.can_view_project(pid uuid)
-returns boolean language sql stable security definer set search_path = public as $$
+create or replace function public.can_view_project(pid uuid, uid uuid)
+returns boolean language sql stable as $$
   select exists (
     select 1 from public.poster_projects p
     where p.id = pid and (
-      p.created_by = auth.uid()
-      or public.can_review_project(pid)
-      or public.has_org_role(p.organization_id, array['designer']::public.app_role[])
-      or (p.status in ('approved', 'published') and public.is_org_member(p.organization_id))
+      p.created_by = uid
+      or public.can_review_project(pid, uid)
+      or public.has_org_role(p.organization_id, array['designer']::public.app_role[], uid)
+      or (p.status in ('approved', 'published') and public.is_org_member(p.organization_id, uid))
     )
   );
 $$;
 
-create or replace function public.can_edit_project(pid uuid)
-returns boolean language sql stable security definer set search_path = public as $$
+create or replace function public.can_edit_project(pid uuid, uid uuid)
+returns boolean language sql stable as $$
   select exists (
     select 1 from public.poster_projects p
     where p.id = pid and (
-      p.created_by = auth.uid()
-      or public.can_review_project(pid)
+      p.created_by = uid
+      or public.can_review_project(pid, uid)
       or (p.status in ('approved', 'published')
-          and public.has_org_role(p.organization_id, array['designer']::public.app_role[]))
+          and public.has_org_role(p.organization_id, array['designer']::public.app_role[], uid))
     )
   );
 $$;
 
-create or replace function public.shares_org_with(other uuid)
-returns boolean language sql stable security definer set search_path = public as $$
-  select public.is_super_admin() or exists (
-    select 1 from public.organization_members a
-    join public.organization_members b on a.organization_id = b.organization_id
-    where a.user_id = auth.uid() and b.user_id = other
-  );
-$$;
-
--- Atomic fixed-window rate limiter (called by the server with the service role).
+-- Atomic fixed-window rate limiter.
 create or replace function public.check_rate_limit(p_key text, p_limit int, p_window_seconds int)
-returns boolean language plpgsql security definer set search_path = public as $$
+returns boolean language plpgsql as $$
 declare current_count int;
 begin
   insert into public.api_rate_limits as r (key, window_start, count)
@@ -501,179 +534,13 @@ begin
   returning count into current_count;
   return current_count <= p_limit;
 end $$;
-revoke all on function public.check_rate_limit(text, int, int) from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------
--- New-user bootstrap: profile row; the very first user becomes super admin.
--- ---------------------------------------------------------------------
-create or replace function public.handle_new_user()
-returns trigger language plpgsql security definer set search_path = public as $$
-begin
-  insert into public.profiles (id, email, full_name)
-  values (new.id, new.email, coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email, '@', 1)));
-
-  if not exists (select 1 from public.user_roles where role = 'super_admin') then
-    insert into public.user_roles (user_id, role) values (new.id, 'super_admin');
-  end if;
-  return new;
-end $$;
-
-create trigger on_auth_user_created after insert on auth.users
-  for each row execute function public.handle_new_user();
-
--- ---------------------------------------------------------------------
--- Row Level Security
--- ---------------------------------------------------------------------
-alter table public.organizations enable row level security;
-alter table public.schools enable row level security;
-alter table public.departments enable row level security;
-alter table public.profiles enable row level security;
-alter table public.organization_members enable row level security;
-alter table public.user_roles enable row level security;
-alter table public.design_themes enable row level security;
-alter table public.design_templates enable row level security;
-alter table public.poster_projects enable row level security;
-alter table public.poster_content enable row level security;
-alter table public.poster_generations enable row level security;
-alter table public.poster_designs enable row level security;
-alter table public.poster_layers enable row level security;
-alter table public.uploaded_assets enable row level security;
-alter table public.approval_requests enable row level security;
-alter table public.approval_comments enable row level security;
-alter table public.favorites enable row level security;
-alter table public.activity_logs enable row level security;
-alter table public.ai_provider_settings enable row level security;
-alter table public.api_rate_limits enable row level security; -- no policies: service role only
-
--- organizations
-create policy org_select on public.organizations for select using (public.is_org_member(id));
-create policy org_insert on public.organizations for insert with check (public.is_super_admin());
-create policy org_update on public.organizations for update
-  using (public.has_org_role(id, array['university_admin']::public.app_role[]))
-  with check (public.has_org_role(id, array['university_admin']::public.app_role[]));
-create policy org_delete on public.organizations for delete using (public.is_super_admin());
-
--- schools & departments
-create policy schools_select on public.schools for select using (public.is_org_member(organization_id));
-create policy schools_write on public.schools for all
-  using (public.has_org_role(organization_id, array['university_admin']::public.app_role[]))
-  with check (public.has_org_role(organization_id, array['university_admin']::public.app_role[]));
-
-create policy departments_select on public.departments for select using (public.is_org_member(organization_id));
-create policy departments_write on public.departments for all
-  using (public.has_org_role(organization_id, array['university_admin']::public.app_role[]))
-  with check (public.has_org_role(organization_id, array['university_admin']::public.app_role[]));
-
--- profiles
-create policy profiles_select on public.profiles for select
-  using (id = auth.uid() or public.shares_org_with(id));
-create policy profiles_update_self on public.profiles for update
-  using (id = auth.uid()) with check (id = auth.uid());
-
--- membership & roles
-create policy members_select on public.organization_members for select
-  using (user_id = auth.uid() or public.is_org_member(organization_id));
-create policy members_write on public.organization_members for all
-  using (public.has_org_role(organization_id, array['university_admin']::public.app_role[]))
-  with check (public.has_org_role(organization_id, array['university_admin']::public.app_role[]));
-
-create policy roles_select on public.user_roles for select
-  using (user_id = auth.uid() or public.is_super_admin()
-         or (organization_id is not null and public.has_org_role(organization_id, array['university_admin']::public.app_role[])));
-create policy roles_write on public.user_roles for all
-  using (public.is_super_admin()
-         or (role <> 'super_admin' and organization_id is not null
-             and public.has_org_role(organization_id, array['university_admin']::public.app_role[])))
-  with check (public.is_super_admin()
-         or (role <> 'super_admin' and organization_id is not null
-             and public.has_org_role(organization_id, array['university_admin']::public.app_role[])));
-
--- design catalogue
-create policy themes_select on public.design_themes for select
-  using (organization_id is null or public.is_org_member(organization_id));
-create policy themes_write on public.design_themes for all
-  using (public.is_super_admin() or (organization_id is not null and public.has_org_role(organization_id, array['university_admin','designer']::public.app_role[])))
-  with check (public.is_super_admin() or (organization_id is not null and public.has_org_role(organization_id, array['university_admin','designer']::public.app_role[])));
-
-create policy templates_select on public.design_templates for select
-  using (organization_id is null or public.is_org_member(organization_id));
-create policy templates_write on public.design_templates for all
-  using (public.is_super_admin() or (organization_id is not null and public.has_org_role(organization_id, array['university_admin','designer']::public.app_role[])))
-  with check (public.is_super_admin() or (organization_id is not null and public.has_org_role(organization_id, array['university_admin','designer']::public.app_role[])));
-
--- poster projects
-create policy projects_select on public.poster_projects for select using (public.can_view_project(id));
-create policy projects_insert on public.poster_projects for insert
-  with check (created_by = auth.uid() and public.is_org_member(organization_id));
-create policy projects_update on public.poster_projects for update
-  using (public.can_edit_project(id)) with check (public.is_org_member(organization_id));
-create policy projects_delete on public.poster_projects for delete
-  using (created_by = auth.uid() or public.has_org_role(organization_id, array['university_admin']::public.app_role[]));
-
--- project children
-create policy content_select on public.poster_content for select using (public.can_view_project(project_id));
-create policy content_write on public.poster_content for all
-  using (public.can_edit_project(project_id)) with check (public.can_edit_project(project_id));
-
-create policy generations_select on public.poster_generations for select using (public.can_view_project(project_id));
-create policy generations_insert on public.poster_generations for insert
-  with check (requested_by = auth.uid() and public.can_edit_project(project_id));
-
-create policy designs_select on public.poster_designs for select using (public.can_view_project(project_id));
-create policy designs_write on public.poster_designs for all
-  using (public.can_edit_project(project_id)) with check (public.can_edit_project(project_id));
-
-create policy layers_select on public.poster_layers for select using (
-  exists (select 1 from public.poster_designs d where d.id = design_id and public.can_view_project(d.project_id)));
-create policy layers_write on public.poster_layers for all using (
-  exists (select 1 from public.poster_designs d where d.id = design_id and public.can_edit_project(d.project_id)))
-  with check (
-  exists (select 1 from public.poster_designs d where d.id = design_id and public.can_edit_project(d.project_id)));
-
-create policy assets_select on public.uploaded_assets for select using (public.is_org_member(organization_id));
-create policy assets_insert on public.uploaded_assets for insert
-  with check (uploaded_by = auth.uid() and public.is_org_member(organization_id));
-create policy assets_delete on public.uploaded_assets for delete
-  using (uploaded_by = auth.uid() or public.has_org_role(organization_id, array['university_admin']::public.app_role[]));
-
-create policy approvals_select on public.approval_requests for select using (public.can_view_project(project_id));
-create policy approvals_insert on public.approval_requests for insert
-  with check (requested_by = auth.uid() and public.can_edit_project(project_id));
-create policy approvals_update on public.approval_requests for update
-  using (public.can_review_project(project_id)) with check (public.can_review_project(project_id));
-
-create policy comments_select on public.approval_comments for select using (public.can_view_project(project_id));
-create policy comments_insert on public.approval_comments for insert
-  with check (author_id = auth.uid() and public.can_view_project(project_id));
-
-create policy favorites_own on public.favorites for all
-  using (user_id = auth.uid()) with check (user_id = auth.uid());
-
-create policy activity_select on public.activity_logs for select using (
-  actor_id = auth.uid() or public.is_super_admin()
-  or (organization_id is not null and public.has_org_role(organization_id, array['university_admin','dean','hod']::public.app_role[])));
-create policy activity_insert on public.activity_logs for insert
-  with check (actor_id = auth.uid() and (organization_id is null or public.is_org_member(organization_id)));
-
-create policy ai_settings_admin on public.ai_provider_settings for all
-  using (public.is_super_admin() or (organization_id is not null and public.has_org_role(organization_id, array['university_admin']::public.app_role[])))
-  with check (public.is_super_admin() or (organization_id is not null and public.has_org_role(organization_id, array['university_admin']::public.app_role[])));
-
--- ---------------------------------------------------------------------
--- Storage bucket (public read via unguessable paths; writes go through
--- the server API which validates type/size and uses the service role).
--- ---------------------------------------------------------------------
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('poster-assets', 'poster-assets', true, 20971520,
-        array['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml', 'application/pdf'])
-on conflict (id) do nothing;
-
--- ---------------------------------------------------------------------
--- Atomic editor save (SECURITY INVOKER: RLS still applies to the caller).
+-- Atomic editor save (authorization is checked by the API before calling).
 -- Replaces a design's layers and bumps its version with optimistic locking.
 -- ---------------------------------------------------------------------
 create or replace function public.save_design_layers(p_design_id uuid, p_layers jsonb, p_expected_version int default null)
-returns int language plpgsql security invoker set search_path = public as $$
+returns int language plpgsql as $$
 declare
   v_org uuid;
   v_version int;
@@ -689,8 +556,12 @@ begin
 
   delete from public.poster_layers where design_id = p_design_id;
 
-  insert into public.poster_layers (design_id, organization_id, layer_order, type, name, role, props, locked)
-  select p_design_id, v_org, (e.ordinality - 1)::int, (e.value->>'type')::public.layer_type,
+  -- Layer ids stay stable across saves (the editor and the branding lock match on them);
+  -- ids that are not UUIDs (layers created in the editor) get a fresh one.
+  insert into public.poster_layers (id, design_id, organization_id, layer_order, type, name, role, props, locked)
+  select case when e.value->>'id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              then (e.value->>'id')::uuid else gen_random_uuid() end,
+         p_design_id, v_org, (e.ordinality - 1)::int, (e.value->>'type')::public.layer_type,
          coalesce(e.value->>'name', 'Layer'), e.value->>'role',
          coalesce(e.value->'props', '{}'::jsonb), coalesce((e.value->>'locked')::boolean, false)
   from jsonb_array_elements(p_layers) with ordinality as e(value, ordinality);
@@ -705,12 +576,9 @@ begin
   return v_version;
 end $$;
 
--- Download counter (any viewer may record an export of a design they can see).
-create or replace function public.record_design_download(p_design_id uuid)
-returns void language plpgsql security definer set search_path = public as $$
-begin
-  if not exists (select 1 from public.poster_designs d where d.id = p_design_id and public.can_view_project(d.project_id)) then
-    raise exception 'Not allowed' using errcode = '42501';
-  end if;
-  update public.poster_designs set download_count = download_count + 1 where id = p_design_id;
-end $$;
+
+-- Housekeeping helper: run periodically (e.g. daily cron) to drop expired sessions and tokens.
+create or replace function public.purge_expired_auth() returns void language sql as $$
+  delete from public.sessions where expires_at < now();
+  delete from public.auth_tokens where expires_at < now() - interval '7 days';
+$$;

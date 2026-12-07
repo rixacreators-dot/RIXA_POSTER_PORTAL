@@ -1,15 +1,15 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { Building2, CheckCircle2, ChevronDown, Images, LayoutDashboard, LogOut, Menu, Settings, Shield, Sparkles, Wand2, X } from "lucide-react";
+import { Building2, CheckCircle2, ChevronDown, Images, LayoutDashboard, LogOut, Menu, Settings, Shield, Wand2, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import * as React from "react";
 import { canAccessAdmin, isReviewer, primaryRole } from "@/lib/auth/permissions";
-import { createClient } from "@/lib/supabase/client";
 import { ROLE_LABELS } from "@/types/database";
 import { cn } from "@/utils/cn";
 import { useSession } from "./session-provider";
+import { Brand } from "@/components/shell/brand";
 
 type NavItem = { href: string; label: string; icon: React.ComponentType<{ className?: string }>; show?: boolean };
 
@@ -25,18 +25,8 @@ function useNav(): NavItem[] {
   ].filter((i) => i.show !== false);
 }
 
-function Brand() {
-  return (
-    <Link href="/dashboard" className="flex items-center gap-2.5 px-2">
-      <span className="relative grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-royal-500 via-violet-500 to-fuchsia-400 shadow-lg shadow-violet-900/40">
-        <Sparkles className="h-4.5 w-4.5 text-white" />
-      </span>
-      <span className="leading-tight">
-        <span className="block font-display text-[15px] font-bold tracking-tight text-white">Campus Canvas</span>
-        <span className="block text-[10px] font-semibold uppercase tracking-[0.22em] text-royal-400">AI Studio</span>
-      </span>
-    </Link>
-  );
+function SidebarBrand() {
+  return <Brand href="/dashboard" tone="dark" size="sm" className="px-2" />;
 }
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
@@ -94,7 +84,7 @@ function UserCard() {
   const [busy, setBusy] = React.useState(false);
   const signOut = async () => {
     setBusy(true);
-    await createClient().auth.signOut();
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
     router.replace("/login");
     router.refresh();
   };
@@ -121,11 +111,10 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 animate-float rounded-full bg-royal-600/25 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-24 -right-28 h-72 w-72 animate-float rounded-full bg-violet-600/25 blur-3xl [animation-delay:-6s]" />
       <div className="relative flex h-full flex-col">
-        <Brand />
+        <SidebarBrand />
         <OrgSwitcher />
         <NavLinks onNavigate={onNavigate} />
         <UserCard />
-        <p className="mt-3 text-center text-[10px] tracking-wide text-slate-500">by RIXA AI STUDIO</p>
       </div>
     </div>
   );
@@ -145,7 +134,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <button onClick={() => setOpen(true)} className="rounded-lg p-2 text-muted hover:bg-royal-100/60" aria-label="Open navigation">
           <Menu className="h-5 w-5" />
         </button>
-        <span className="font-display font-bold">Campus Canvas AI</span>
+        <Brand href="/dashboard" tone="light" size="sm" />
       </header>
 
       <AnimatePresence>

@@ -15,6 +15,8 @@ const { ruleBasedBrief, classifyCategory } = await jiti.import("../src/modules/a
 const { FORMATS, STYLE_OPTIONS } = await jiti.import("../src/modules/poster-engine/catalog.ts");
 
 let failures = 0;
+// photos are tucked a few pixels under the footer band on purpose
+const S_TOL = (fmt) => 1 + Math.min(fmt.width, fmt.height) * 0.025;
 const check = (ok, msg) => { if (!ok) { failures++; console.log("  FAIL", msg); } };
 
 const content = {
@@ -23,8 +25,8 @@ const content = {
   awardName: "IEEE Best Paper", eventName: "ICMLA 2026", achievementDate: "2026-11-20",
   organizationName: "Sample University", schoolName: "School of Computing", departmentName: "Computer Science and Engineering", additionalInfo: "",
 };
-const branding = { organizationLogoUrl: "https://x.supabase.co/logo.png", schoolLogoUrl: null, departmentLogoUrl: null, primaryColor: "#1e3a8a", secondaryColor: "#7c3aed", accentColor: "#f59e0b", logoPosition: "top_left", brandingLocked: true };
-const withPhoto = { personPhotos: ["https://x.supabase.co/p.jpg"], achievementPhotos: [], eventPhotos: [], supportingPhotos: [], extraLogos: [] };
+const branding = { organizationLogoUrl: "https://assets.example.r2.dev/logo.png", schoolLogoUrl: null, departmentLogoUrl: null, primaryColor: "#1e3a8a", secondaryColor: "#7c3aed", accentColor: "#f59e0b", logoPosition: "top_left", brandingLocked: true };
+const withPhoto = { personPhotos: ["https://assets.example.r2.dev/p.jpg"], achievementPhotos: [], eventPhotos: [], supportingPhotos: [], extraLogos: [] };
 const noPhoto = { ...withPhoto, personPhotos: [] };
 
 console.log("category:", classifyCategory(content));
@@ -94,5 +96,68 @@ for (const [fmtKey, fmt] of Object.entries(FORMATS)) {
   }
 }
 console.log(`composed ${composed} posters across ${Object.keys(FORMATS).length} formats`);
+
+// 5. institutional house format (the format every new poster uses)
+const inst = await jiti.import("../src/modules/poster-engine/institutional.ts");
+const admission = {
+  posterType: "admission", posterTitle: "Admissions Open", personName: "", achievementTitle: "",
+  programmeTitle: "BBA", programmeSubtitle: "Logistics", tagline: "Keep the Global Economy Moving", academicYear: "2027-28",
+  highlights: ["Logistics Coordinator", "Supply Chain Executive", "Warehouse Operations Executive", "Procurement Executive"],
+  contactPhone: "+91 844 844 8909", website: "www.example.edu.in",
+  organizationName: "Sample University", schoolName: "School of Business", departmentName: "", additionalInfo: "",
+};
+const achievement = { ...content, achievementTitle: "", awardName: "", eventName: "", personRole: "student", registerNumber: "22BCS101", achievementDescription: "Won First Prize in the National Hackathon 2026\nTeam lead for the AI healthcare project", posterType: "achievement", highlights: [], contactPhone: "+91 844 844 8909", website: "www.example.edu.in" };
+const instBranding = { ...branding, website: "https://www.example.edu.in", contactPhone: "+91 844 844 8909" };
+for (const style of STYLE_OPTIONS.map((x) => x.value)) {
+  for (const count of [4, 6, 8]) {
+    const d = inst.selectInstitutionalDirections({ style, count, recentSignatures: [], seed: `${style}-${count}` });
+    check(d.length === count, `inst ${style}/${count}: got ${d.length}`);
+    check(new Set(d.map((x) => x.themeKey)).size === count, `inst ${style}/${count}: a colour theme repeats within the batch`);
+    check(new Set(d.map((x) => x.layoutKey)).size >= Math.min(count, 6), `inst ${style}/${count}: too few distinct layouts`);
+  }
+}
+{
+  const history = [];
+  let repeats = 0;
+  for (let run = 0; run < 10; run++) {
+    const d = inst.selectInstitutionalDirections({ style: "auto", count: 6, recentSignatures: [...history].reverse().slice(0, 40), seed: `hist-${run}` });
+    for (const x of d) { if (history.includes(x.signature)) repeats++; history.push(x.signature); }
+  }
+  console.log(`institutional history avoidance: ${repeats} repeated signature(s) in 60 concepts`);
+  check(repeats <= 2, "institutional history avoidance is too weak");
+}
+let instComposed = 0;
+for (const [kind, c] of [["admission", admission], ["achievement", achievement]]) {
+  const src = Object.values(c).flat().join(" ").toLowerCase();
+  const b = ruleBasedBrief(c, kind);
+  for (const [fmtKey, fmt] of Object.entries(FORMATS)) {
+    for (const assets of [withPhoto, noPhoto]) {
+      for (const direction of inst.selectInstitutionalDirections({ style: "auto", count: 8, recentSignatures: [], seed: `${kind}-${fmtKey}` })) {
+        const doc = inst.composeInstitutional({ width: fmt.width, height: fmt.height, direction, brief: b, content: c, branding: instBranding, assets, artworkUrl: null, qrUrl: "https://assets.example.r2.dev/qr.png" });
+        instComposed++;
+        const tag = `inst ${kind}/${fmtKey}/${direction.signature}`;
+        check(doc.layers[0]?.type === "background", `${tag}: first layer is not the background`);
+        const logo = doc.layers.find((l) => l.role === "official_logo");
+        check(!!logo && logo.locked === true && logo.props.fit === "contain", `${tag}: official logo missing, unlocked or not 'contain'`);
+        const qrLayer = doc.layers.find((l) => l.role === "qr_code");
+        check(!!qrLayer && qrLayer.locked === true, `${tag}: QR code missing or unlocked`);
+        check(doc.layers.some((l) => l.role === (kind === "admission" ? "programme_title" : "person_name")), `${tag}: main title missing`);
+        check(doc.layers.filter((l) => l.role === "highlights").length >= 3, `${tag}: expected at least 3 highlights`);
+        check(doc.layers.some((l) => l.role === "cta"), `${tag}: call to action missing`);
+        check(doc.layers.some((l) => l.role === "person_photo") === assets.personPhotos.length > 0, `${tag}: photo presence mismatch`);
+        for (const l of doc.layers) {
+          if (l.type === "background" || l.role === "decoration") continue;
+          const p = l.props;
+          check(p.left >= -1 && p.top >= -1 && p.left + (p.width ?? 0) <= fmt.width + 1 && p.top + (p.height ?? 0) <= fmt.height + S_TOL(fmt), `${tag}: ${l.name} outside canvas`);
+          if (l.type === "text") {
+            check(p.fontSize >= 10, `${tag}: ${l.name} font too small (${p.fontSize})`);
+            for (const num of (p.text.match(/\d+/g) ?? [])) check(src.includes(num), `${tag}: ${l.name} contains invented number ${num}`);
+          }
+        }
+      }
+    }
+  }
+}
+console.log(`composed ${instComposed} institutional posters (admission + achievement, every format, with and without a photo)`);
 console.log(failures ? `\n${failures} check(s) failed` : "\nall engine checks passed");
 process.exit(failures ? 1 : 0);

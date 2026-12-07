@@ -107,7 +107,13 @@ export type LayerRole =
   | "school_department"
   | "additional_info"
   | "appreciation_line"
-  | "watermark";
+  | "watermark"
+  | "programme_title"
+  | "highlights"
+  | "tagline"
+  | "qr_code"
+  | "contact"
+  | "cta";
 
 type LayerCommon = {
   id: string;
@@ -166,9 +172,17 @@ export type AchievementCategory =
   | "cultural_achievement"
   | "competition_winners";
 
+export type PosterType = "achievement" | "admission";
+
 export type PosterContent = {
+  /** achievement (appreciation) or admission (programme) poster; defaults to achievement */
+  posterType?: PosterType;
   posterTitle: string;
+  /** empty for admission posters */
   personName: string;
+  /** achievement posters: a student is shown with a register number, staff with a designation */
+  personRole?: "student" | "staff" | null;
+  registerNumber?: string | null;
   designation?: string | null;
   achievementTitle: string;
   achievementDescription?: string | null;
@@ -179,6 +193,16 @@ export type PosterContent = {
   schoolName?: string | null;
   departmentName?: string | null;
   additionalInfo?: string | null;
+  /** admission posters: big programme name ("BBA") and its specialisation ("Logistics") */
+  programmeTitle?: string | null;
+  programmeSubtitle?: string | null;
+  /** bullet points: career roles, programme features or achievement highlights */
+  highlights?: string[];
+  /** short two-tone line, e.g. "Keep the Global Economy Moving" */
+  tagline?: string | null;
+  academicYear?: string | null;
+  contactPhone?: string | null;
+  website?: string | null;
 };
 
 export type BrandingInput = {
@@ -190,6 +214,10 @@ export type BrandingInput = {
   accentColor: string;
   logoPosition: "top_left" | "top_right" | "top_center" | "bottom_footer";
   brandingLocked: boolean;
+  /** official QR code image (uploaded in Branding); generated from the website when absent */
+  qrUrl?: string | null;
+  website?: string | null;
+  contactPhone?: string | null;
 };
 
 export type PosterAssetsInput = {

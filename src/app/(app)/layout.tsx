@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { AppShell } from "@/components/shell/app-shell";
 import { SessionProvider } from "@/components/shell/session-provider";
 import { requireUser } from "@/lib/auth/session";
-import { createClient } from "@/lib/supabase/server";
+import { db } from "@/lib/db";
 import type { Organization } from "@/types/database";
 
 /** Authenticated area. The session read streams in behind Suspense (Cache Components). */
@@ -16,13 +16,15 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
 
 async function AuthedShell({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const supabase = await createClient();
-  const [{ data: organizations }, { data: profile }] = await Promise.all([
-    supabase.from("organizations").select("*").order("name"),
-    supabase.from("profiles").select("default_organization_id").eq("id", user.id).maybeSingle(),
+  const sql = db();
+  const [organizations, [profile]] = await Promise.all([
+    user.isSuperAdmin
+      ? sql<Organization[]>`select * from organizations order by name`
+      : sql<Organization[]>`select o.* from organizations o join organization_members m on m.organization_id = o.id where m.user_id = ${user.id} order by o.name`,
+    sql<{ default_organization_id: string | null }[]>`select default_organization_id from users where id = ${user.id}`,
   ]);
   return (
-    <SessionProvider user={user} organizations={(organizations ?? []) as Organization[]} defaultOrgId={profile?.default_organization_id ?? null}>
+    <SessionProvider user={user} organizations={[...organizations]} defaultOrgId={profile?.default_organization_id ?? null}>
       <AppShell>{children}</AppShell>
     </SessionProvider>
   );

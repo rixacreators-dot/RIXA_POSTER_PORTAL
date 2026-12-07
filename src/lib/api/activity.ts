@@ -1,9 +1,9 @@
 import "server-only";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { db, type Queryable as Sql } from "@/lib/db";
 
 export type ActivityInput = {
   organizationId: string | null;
-  actorId: string;
+  actorId: string | null;
   action: string;
   entityType: string;
   entityId?: string | null;
@@ -11,14 +11,12 @@ export type ActivityInput = {
 };
 
 /** Audit log write. Never throws: auditing must not break the user's action. */
-export async function logActivity(supabase: SupabaseClient, input: ActivityInput) {
-  const { error } = await supabase.from("activity_logs").insert({
-    organization_id: input.organizationId,
-    actor_id: input.actorId,
-    action: input.action,
-    entity_type: input.entityType,
-    entity_id: input.entityId ?? null,
-    metadata: input.metadata ?? {},
-  });
-  if (error) console.warn("[activity] failed to log", input.action, error.message);
+export async function logActivity(input: ActivityInput, sql: Sql = db()) {
+  try {
+    await sql`
+      insert into activity_logs (organization_id, actor_id, action, entity_type, entity_id, metadata)
+      values (${input.organizationId}, ${input.actorId}, ${input.action}, ${input.entityType}, ${input.entityId ?? null}, ${(input.metadata ?? {}) as never})`;
+  } catch (err) {
+    console.warn("[activity] failed to log", input.action, (err as Error).message);
+  }
 }

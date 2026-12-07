@@ -15,6 +15,7 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { EmptyState, Notice } from "@/components/ui/feedback";
 import { Field, Input, Select, Textarea } from "@/components/ui/input";
 import { api } from "@/lib/api/client";
+import { canAccessAdmin } from "@/lib/auth/permissions";
 import { posterContentSchema } from "@/lib/validation/schemas";
 import { CATEGORIES, DEFAULT_FORMAT, FORMATS, STYLE_OPTIONS } from "@/modules/poster-engine/catalog";
 import type { Department, PosterContentRow, School } from "@/types/database";
@@ -23,8 +24,11 @@ import { cn } from "@/utils/cn";
 import { ImageUploader, type UploadedImage } from "./image-uploader";
 
 type Content = {
+  posterType: "achievement" | "admission";
   posterTitle: string;
   personName: string;
+  personRole: "student" | "staff";
+  registerNumber: string;
   designation: string;
   achievementTitle: string;
   achievementDescription: string;
@@ -35,11 +39,31 @@ type Content = {
   schoolName: string;
   departmentName: string;
   additionalInfo: string;
+  programmeTitle: string;
+  programmeSubtitle: string;
+  /** one highlight per line */
+  highlights: string;
+  tagline: string;
+  academicYear: string;
+  contactPhone: string;
+  website: string;
 };
 
+const ADMISSION_TITLE = "Admissions Open";
+const ACHIEVEMENT_TITLE = "Congratulations";
+
+function nextAcademicYear() {
+  const now = new Date();
+  const start = now.getMonth() >= 6 ? now.getFullYear() + 1 : now.getFullYear();
+  return `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+}
+
 const EMPTY: Content = {
-  posterTitle: "Congratulations",
+  posterType: "achievement",
+  posterTitle: ACHIEVEMENT_TITLE,
   personName: "",
+  personRole: "staff",
+  registerNumber: "",
   designation: "",
   achievementTitle: "",
   achievementDescription: "",
@@ -50,6 +74,13 @@ const EMPTY: Content = {
   schoolName: "",
   departmentName: "",
   additionalInfo: "",
+  programmeTitle: "",
+  programmeSubtitle: "",
+  highlights: "",
+  tagline: "",
+  academicYear: "",
+  contactPhone: "",
+  website: "",
 };
 
 type Uploads = Record<"personPhotos" | "achievementPhotos" | "eventPhotos" | "supportingPhotos" | "logos", UploadedImage[]>;
@@ -59,13 +90,13 @@ type Job = { id: string; status: string; progress: number; stage: string; mode: 
 
 const STEPS = [
   { label: "Organization", icon: Building2 },
-  { label: "Appreciation details", icon: FileText },
+  { label: "Poster details", icon: FileText },
   { label: "Design preferences", icon: Palette },
   { label: "Generate", icon: Wand2 },
 ];
 
 export function PosterWizard() {
-  const { organizations, activeOrgId } = useSession();
+  const { user, organizations, activeOrgId } = useSession();
   const router = useRouter();
   const params = useSearchParams();
   const projectParam = params.get("project");
@@ -113,10 +144,13 @@ export function PosterWizard() {
         setConceptCount(([4, 6, 8].includes(project.concept_count) ? project.concept_count : 4) as 4 | 6 | 8);
         if (c)
           setContent({
-            posterTitle: c.poster_title, personName: c.person_name, designation: c.designation ?? "", achievementTitle: c.achievement_title,
+            posterTitle: c.poster_title, personName: c.person_name ?? "", personRole: c.person_role ?? "staff", registerNumber: c.register_number ?? "", designation: c.designation ?? "", achievementTitle: c.achievement_title ?? "",
             achievementDescription: c.achievement_description ?? "", awardName: c.award_name ?? "", eventName: c.event_name ?? "",
             achievementDate: c.achievement_date ?? "", organizationName: c.organization_name, schoolName: c.school_name ?? "",
             departmentName: c.department_name ?? "", additionalInfo: c.additional_info ?? "",
+            posterType: c.poster_type ?? "achievement", programmeTitle: c.programme_title ?? "", programmeSubtitle: c.programme_subtitle ?? "",
+            highlights: (c.highlights ?? []).join("\n"), tagline: c.tagline ?? "", academicYear: c.academic_year ?? "",
+            contactPhone: c.contact_phone ?? "", website: c.website ?? "",
           });
         toast.info("Loaded the existing poster. Re-upload photographs to include them in new concepts.");
       })
@@ -162,6 +196,28 @@ export function PosterWizard() {
       departmentName: departments.find((d) => d.id === departmentId)?.name ?? (departmentId ? c.departmentName : ""),
     }));
   }, [org?.name, schoolId, departmentId, schools, departments]);
+
+  // contact details default to the organization's (still editable per poster)
+  React.useEffect(() => {
+    setContent((c) => ({
+      ...c,
+      contactPhone: c.contactPhone || org?.contact_phone || "",
+      website: c.website || (org?.website ?? "").replace(/^https?:\/\//, "").replace(/\/$/, ""),
+    }));
+  }, [org?.contact_phone, org?.website]);
+
+  const setPosterType = (posterType: Content["posterType"]) => {
+    setContent((c) => ({
+      ...c,
+      posterType,
+      posterTitle:
+        posterType === "admission" && (!c.posterTitle || c.posterTitle === ACHIEVEMENT_TITLE) ? ADMISSION_TITLE
+        : posterType === "achievement" && (!c.posterTitle || c.posterTitle === ADMISSION_TITLE) ? ACHIEVEMENT_TITLE
+        : c.posterTitle,
+      academicYear: posterType === "admission" && !c.academicYear ? nextAcademicYear() : c.academicYear,
+    }));
+    setErrors({});
+  };
 
   const format = preset === "custom" ? { preset, ...custom } : { preset, width: FORMATS[preset].width, height: FORMATS[preset].height };
 
@@ -289,12 +345,13 @@ export function PosterWizard() {
         icon={Building2}
         title="You are not part of an organization yet"
         description="Ask your university administrator to add you to your organization, or (as a super administrator) create one in Administration."
-        action={<Link href="/admin/organizations" className={buttonVariants()}>Open administration</Link>}
+        action={canAccessAdmin(user) ? <Link href="/admin?tab=organizations" className={buttonVariants()}>Open administration</Link> : undefined}
       />
     );
   }
 
   const running = job && (job.status === "queued" || job.status === "running");
+  const admission = content.posterType === "admission";
 
   return (
     <div className="space-y-8">
@@ -376,54 +433,160 @@ export function PosterWizard() {
           {step === 1 && (
             <div className="grid gap-6 xl:grid-cols-[1.4fr_1fr]">
               <Card>
-                <CardHeader title="Appreciation information" description="Typeset exactly as entered — the AI never changes names, awards or dates." />
+                <CardHeader
+                  title={admission ? "Programme details" : "Appreciation information"}
+                  description="Typeset exactly as entered — the AI never changes names, programmes, awards or dates."
+                />
                 <CardBody className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Poster title" htmlFor="posterTitle" required error={errors.posterTitle}>
-                    <Input id="posterTitle" value={content.posterTitle} onChange={set("posterTitle")} aria-invalid={!!errors.posterTitle} maxLength={120} />
-                  </Field>
-                  <Field label="Person name" htmlFor="personName" required error={errors.personName}>
-                    <Input id="personName" value={content.personName} onChange={set("personName")} aria-invalid={!!errors.personName} maxLength={120} placeholder="Dr. Priya Raman" />
-                  </Field>
-                  <Field label="Designation" htmlFor="designation" error={errors.designation}>
-                    <Input id="designation" value={content.designation} onChange={set("designation")} maxLength={160} placeholder="Associate Professor" />
-                  </Field>
-                  <Field label="Achievement date" htmlFor="achievementDate" error={errors.achievementDate}>
-                    <Input id="achievementDate" type="date" value={content.achievementDate} onChange={set("achievementDate")} />
-                  </Field>
-                  <Field label="Achievement title" htmlFor="achievementTitle" required error={errors.achievementTitle} className="sm:col-span-2">
-                    <Input id="achievementTitle" value={content.achievementTitle} onChange={set("achievementTitle")} aria-invalid={!!errors.achievementTitle} maxLength={240} placeholder="Best Research Paper Award" />
-                  </Field>
-                  <Field label="Achievement description" htmlFor="achievementDescription" hint={`${content.achievementDescription.length}/1200`} className="sm:col-span-2" error={errors.achievementDescription}>
-                    <Textarea id="achievementDescription" value={content.achievementDescription} onChange={set("achievementDescription")} maxLength={1200} />
-                  </Field>
-                  <Field label="Award / recognition" htmlFor="awardName" error={errors.awardName}>
-                    <Input id="awardName" value={content.awardName} onChange={set("awardName")} maxLength={200} />
-                  </Field>
-                  <Field label="Event name" htmlFor="eventName" error={errors.eventName}>
-                    <Input id="eventName" value={content.eventName} onChange={set("eventName")} maxLength={200} />
-                  </Field>
-                  <Field label="Organization name" htmlFor="organizationName" required error={errors.organizationName}>
-                    <Input id="organizationName" value={content.organizationName} onChange={set("organizationName")} maxLength={200} />
-                  </Field>
-                  <Field label="School name" htmlFor="schoolName">
-                    <Input id="schoolName" value={content.schoolName} onChange={set("schoolName")} maxLength={200} />
-                  </Field>
-                  <Field label="Department name" htmlFor="departmentName">
-                    <Input id="departmentName" value={content.departmentName} onChange={set("departmentName")} maxLength={200} />
-                  </Field>
-                  <Field label="Additional information" htmlFor="additionalInfo" error={errors.additionalInfo}>
-                    <Input id="additionalInfo" value={content.additionalInfo} onChange={set("additionalInfo")} maxLength={500} />
-                  </Field>
+                  <div className="sm:col-span-2">
+                    <p className="mb-1.5 text-sm font-medium">Poster type</p>
+                    <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Poster type">
+                      {([
+                        ["admission", "Admission", "Programme, career highlights, admissions open"],
+                        ["achievement", "Achievement", "Award, appreciation, congratulations"],
+                      ] as const).map(([value, label, hint]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          role="radio"
+                          aria-checked={content.posterType === value}
+                          onClick={() => setPosterType(value)}
+                          className={cn(
+                            "rounded-xl border p-3 text-left transition",
+                            content.posterType === value ? "border-royal-500 bg-royal-50 ring-2 ring-royal-500/30 dark:bg-royal-500/10" : "border-border hover:border-royal-300",
+                          )}
+                        >
+                          <span className="block text-sm font-semibold">{label}</span>
+                          <span className="block text-xs text-muted">{hint}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {admission ? (
+                    <>
+                      <Field label="Programme name" htmlFor="programmeTitle" required error={errors.programmeTitle} hint="Shown very large, e.g. BBA">
+                        <Input id="programmeTitle" value={content.programmeTitle} onChange={set("programmeTitle")} aria-invalid={!!errors.programmeTitle} maxLength={40} placeholder="BBA" />
+                      </Field>
+                      <Field label="Specialisation" htmlFor="programmeSubtitle" error={errors.programmeSubtitle}>
+                        <Input id="programmeSubtitle" value={content.programmeSubtitle} onChange={set("programmeSubtitle")} maxLength={120} placeholder="Logistics" />
+                      </Field>
+                      <Field label="Headline" htmlFor="posterTitle" required error={errors.posterTitle} hint="Footer call to action; the last word is the big one">
+                        <Input id="posterTitle" value={content.posterTitle} onChange={set("posterTitle")} aria-invalid={!!errors.posterTitle} maxLength={120} placeholder={ADMISSION_TITLE} />
+                      </Field>
+                      <Field label="Academic year" htmlFor="academicYear" error={errors.academicYear}>
+                        <Input id="academicYear" value={content.academicYear} onChange={set("academicYear")} maxLength={20} placeholder="2027-28" />
+                      </Field>
+                    </>
+                  ) : (
+                    <>
+                      <Field label="Poster title" htmlFor="posterTitle" required error={errors.posterTitle} hint="Shown above the name">
+                        <Input id="posterTitle" value={content.posterTitle} onChange={set("posterTitle")} aria-invalid={!!errors.posterTitle} maxLength={120} />
+                      </Field>
+                      <Field label="Person name" htmlFor="personName" required error={errors.personName}>
+                        <Input id="personName" value={content.personName} onChange={set("personName")} aria-invalid={!!errors.personName} maxLength={120} placeholder="Mr. Vignesh M" />
+                      </Field>
+                      <div className="sm:col-span-2">
+                        <p className="mb-1.5 text-sm font-medium">Student or staff <span className="text-danger-600">*</span></p>
+                        <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Student or staff">
+                          {([["student", "Student"], ["staff", "Staff"]] as const).map(([value, label]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              role="radio"
+                              aria-checked={content.personRole === value}
+                              onClick={() => setContent((c) => ({ ...c, personRole: value }))}
+                              className={cn(
+                                "rounded-xl border px-3 py-2.5 text-sm font-semibold transition",
+                                content.personRole === value ? "border-royal-500 bg-royal-50 ring-2 ring-royal-500/30 dark:bg-royal-500/10" : "border-border hover:border-royal-300",
+                              )}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {content.personRole === "student" ? (
+                        <Field label="Register number" htmlFor="registerNumber" required error={errors.registerNumber}>
+                          <Input id="registerNumber" value={content.registerNumber} onChange={set("registerNumber")} aria-invalid={!!errors.registerNumber} maxLength={40} placeholder="22BCS101" />
+                        </Field>
+                      ) : (
+                        <Field label="Designation" htmlFor="designation" required error={errors.designation}>
+                          <Input id="designation" value={content.designation} onChange={set("designation")} aria-invalid={!!errors.designation} maxLength={160} placeholder="Associate Professor" />
+                        </Field>
+                      )}
+                      <Field label="Date" htmlFor="achievementDate" error={errors.achievementDate}>
+                        <Input id="achievementDate" type="date" value={content.achievementDate} onChange={set("achievementDate")} />
+                      </Field>
+                      <Field
+                        label="Appreciation details"
+                        htmlFor="achievementDescription"
+                        required
+                        error={errors.achievementDescription}
+                        hint={`A few lines about the achievement; each line becomes a point on the poster · ${content.achievementDescription.length}/600`}
+                        className="sm:col-span-2"
+                      >
+                        <Textarea
+                          id="achievementDescription"
+                          rows={4}
+                          value={content.achievementDescription}
+                          onChange={set("achievementDescription")}
+                          aria-invalid={!!errors.achievementDescription}
+                          maxLength={600}
+                          placeholder={"Won First Prize in the National Hackathon 2026\nTeam lead for the AI healthcare project"}
+                        />
+                      </Field>
+                    </>
+                  )}
+
+                  {admission && (
+                    <>
+                    <Field
+                      label={admission ? "Career highlights" : "Highlights (optional)"}
+                      htmlFor="highlights"
+                      error={errors.highlights}
+                      hint={admission ? "One per line, up to 6 — e.g. job roles or programme features" : "One per line, up to 6. Leave empty to use the achievement, award, event and date"}
+                      className="sm:col-span-2"
+                    >
+                      <Textarea
+                        id="highlights"
+                        rows={4}
+                        value={content.highlights}
+                        onChange={set("highlights")}
+                        placeholder={admission ? "Logistics Coordinator\nSupply Chain Executive\nWarehouse Operations Executive\nProcurement Executive" : "Best Paper Award\nIEEE International Conference"}
+                      />
+                    </Field>
+                    <Field label="Tagline (optional)" htmlFor="tagline" error={errors.tagline} hint="Two-tone line beside the photo; leave empty to let the AI suggest one" className="sm:col-span-2">
+                      <Input id="tagline" value={content.tagline} onChange={set("tagline")} maxLength={80} placeholder={admission ? "Keep the Global Economy Moving" : "Inspiring Excellence in Research"} />
+                    </Field>
+                    <Field label="Contact phone" htmlFor="contactPhone" error={errors.contactPhone}>
+                      <Input id="contactPhone" value={content.contactPhone} onChange={set("contactPhone")} maxLength={40} placeholder="+91 844 844 8909" />
+                    </Field>
+                    <Field label="Website" htmlFor="website" error={errors.website} hint="A QR code is made from it unless Branding has a QR image">
+                      <Input id="website" value={content.website} onChange={set("website")} maxLength={120} placeholder="www.university.edu.in" />
+                    </Field>
+                    <Field label="Organization name" htmlFor="organizationName" required error={errors.organizationName}>
+                      <Input id="organizationName" value={content.organizationName} onChange={set("organizationName")} maxLength={200} />
+                    </Field>
+                    <Field label="School name" htmlFor="schoolName">
+                      <Input id="schoolName" value={content.schoolName} onChange={set("schoolName")} maxLength={200} />
+                    </Field>
+                    <Field label="Department name" htmlFor="departmentName">
+                      <Input id="departmentName" value={content.departmentName} onChange={set("departmentName")} maxLength={200} />
+                    </Field>
+                    <Field label="Additional information" htmlFor="additionalInfo" error={errors.additionalInfo}>
+                      <Input id="additionalInfo" value={content.additionalInfo} onChange={set("additionalInfo")} maxLength={500} />
+                    </Field>
+                    </>
+                  )}
                 </CardBody>
               </Card>
               <Card>
-                <CardHeader title="Images" description="Photographs are placed as-is — faces are never altered." />
+                <CardHeader title="Photograph (optional)" description="A person photo or an event photo. Photos are placed as-is and faces are never altered. The official logo is added automatically." />
                 <CardBody className="space-y-5">
-                  <ImageUploader label="Person photograph" kind="person_photo" organizationId={orgId} value={uploads.personPhotos} onChange={(v) => setUploads((u) => ({ ...u, personPhotos: v }))} max={2} hint="A clear, front-facing portrait works best." />
-                  <ImageUploader label="Achievement photographs" kind="achievement_photo" organizationId={orgId} value={uploads.achievementPhotos} onChange={(v) => setUploads((u) => ({ ...u, achievementPhotos: v }))} max={3} />
-                  <ImageUploader label="Event photographs" kind="event_photo" organizationId={orgId} value={uploads.eventPhotos} onChange={(v) => setUploads((u) => ({ ...u, eventPhotos: v }))} max={3} />
-                  <ImageUploader label="Additional logos" kind="logo" organizationId={orgId} value={uploads.logos} onChange={(v) => setUploads((u) => ({ ...u, logos: v }))} max={2} acceptSvg hint="The official organization logo is added automatically from branding settings." />
-                  <ImageUploader label="Supporting images" kind="supporting" organizationId={orgId} value={uploads.supportingPhotos} onChange={(v) => setUploads((u) => ({ ...u, supportingPhotos: v }))} max={4} />
+                  <ImageUploader label="Person photograph" kind="person_photo" organizationId={orgId} value={uploads.personPhotos} onChange={(v) => setUploads((u) => ({ ...u, personPhotos: v }))} max={1} hint="A clear, front-facing portrait works best." />
+                  <ImageUploader label="Event photograph" kind="event_photo" organizationId={orgId} value={uploads.eventPhotos} onChange={(v) => setUploads((u) => ({ ...u, eventPhotos: v }))} max={1} />
+                  <p className="text-xs text-muted">Add a person photo or an event photo. If you add both, the person photo is used.</p>
                 </CardBody>
               </Card>
             </div>
@@ -510,11 +673,20 @@ export function PosterWizard() {
                     <CardBody className="space-y-3">
                       <h2 className="font-display text-xl font-bold">Ready to generate {conceptCount} unique concepts</h2>
                       <dl className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
-                        <div><dt className="text-subtle">Person</dt><dd className="font-medium">{content.personName}</dd></div>
-                        <div><dt className="text-subtle">Achievement</dt><dd className="font-medium">{content.achievementTitle}</dd></div>
+                        {admission ? (
+                          <>
+                            <div><dt className="text-subtle">Programme</dt><dd className="font-medium">{[content.programmeTitle, content.programmeSubtitle].filter(Boolean).join(" ")}</dd></div>
+                            <div><dt className="text-subtle">Headline</dt><dd className="font-medium">{[content.posterTitle, content.academicYear].filter(Boolean).join(" ")}</dd></div>
+                          </>
+                        ) : (
+                          <>
+                            <div><dt className="text-subtle">Person</dt><dd className="font-medium">{content.personName}</dd></div>
+                            <div><dt className="text-subtle">{content.personRole === "student" ? "Register number" : "Designation"}</dt><dd className="font-medium">{content.personRole === "student" ? content.registerNumber : content.designation}</dd></div>
+                          </>
+                        )}
                         <div><dt className="text-subtle">Style</dt><dd className="font-medium">{STYLE_OPTIONS.find((s) => s.value === style)?.label}</dd></div>
                         <div><dt className="text-subtle">Format</dt><dd className="font-medium">{format.width} × {format.height} px</dd></div>
-                        <div><dt className="text-subtle">Photographs</dt><dd className="font-medium">{uploads.personPhotos.length + uploads.achievementPhotos.length + uploads.eventPhotos.length + uploads.supportingPhotos.length}</dd></div>
+                        <div><dt className="text-subtle">Photographs</dt><dd className="font-medium">{uploads.personPhotos.length + uploads.achievementPhotos.length + uploads.eventPhotos.length || "None"}</dd></div>
                         <div><dt className="text-subtle">Organization</dt><dd className="font-medium">{content.organizationName}</dd></div>
                       </dl>
                     </CardBody>

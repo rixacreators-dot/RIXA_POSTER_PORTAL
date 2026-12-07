@@ -1,6 +1,6 @@
 import type { AppRole, MembershipRow, UserRoleRow } from "@/types/database";
 
-/** Authorization model shared by server routes and UI (the database enforces the same rules via RLS). */
+/** Authorization model shared by server routes and UI (SQL predicates in the migration mirror these rules for list queries). */
 export type SessionUser = {
   id: string;
   email: string | null;
@@ -56,4 +56,21 @@ export function primaryRole(user: SessionUser): AppRole {
   if (user.isSuperAdmin) return "super_admin";
   const order: AppRole[] = ["university_admin", "dean", "hod", "designer", "faculty"];
   return order.find((r) => user.roles.some((x) => x.role === r)) ?? "faculty";
+}
+
+export type ProjectAccess = ProjectScope & { status: string };
+
+/** Mirrors SQL public.can_view_project(pid, uid). */
+export function canViewProject(user: SessionUser, p: ProjectAccess) {
+  return (
+    p.created_by === user.id ||
+    canReviewProject(user, p) ||
+    hasRole(user, "designer", p.organization_id) ||
+    (["approved", "published"].includes(p.status) && isOrgMember(user, p.organization_id))
+  );
+}
+
+/** Mirrors SQL public.can_edit_project(pid, uid). */
+export function canEditProject(user: SessionUser, p: ProjectAccess) {
+  return p.created_by === user.id || canReviewProject(user, p) || (["approved", "published"].includes(p.status) && hasRole(user, "designer", p.organization_id));
 }

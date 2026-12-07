@@ -1,9 +1,10 @@
 import "server-only";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Sql } from "@/lib/db";
 import type { PosterLayer } from "@/types/poster";
 import type { PosterLayerRow } from "@/types/database";
 
 export type PosterListFilters = {
+  userId: string;
   organizationId?: string | null;
   schoolId?: string | null;
   departmentId?: string | null;
@@ -12,91 +13,94 @@ export type PosterListFilters = {
   from?: string | null;
   to?: string | null;
   mine?: boolean;
-  userId?: string;
   favorites?: boolean;
   page?: number;
   pageSize?: number;
 };
 
-const LIST_COLUMNS =
-  "id, title, status, category, created_at, updated_at, organization_id, school_id, department_id, created_by, selected_design_id, is_official, format, organization:organizations(name), school:schools(name), department:departments(name), content:poster_content(person_name, achievement_title)";
+/** Projects the user may see (visibility rule: SQL public.can_view_project), with filters and a cover design. */
+export async function listPosters(sql: Sql, f: PosterListFilters) {
+  const pageSize = Math.min(48, Math.max(1, Math.floor(f.pageSize ?? 24) || 24));
+  const page = Math.max(1, Math.floor(f.page ?? 1) || 1);
+  const term = f.q ? f.q.replace(/[%_\\]/g, " ").trim().slice(0, 80) : "";
 
-export async function listPosters(supabase: SupabaseClient, f: PosterListFilters) {
-  const pageSize = Math.min(48, Math.max(1, f.pageSize ?? 24));
-  const page = Math.max(1, f.page ?? 1);
-  let query = supabase.from("poster_projects").select(LIST_COLUMNS, { count: "exact" }).order("updated_at", { ascending: false });
+  const where = sql`
+    public.can_view_project(p.id, ${f.userId})
+    ${f.organizationId ? sql`and p.organization_id = ${f.organizationId}` : sql``}
+    ${f.schoolId ? sql`and p.school_id = ${f.schoolId}` : sql``}
+    ${f.departmentId ? sql`and p.department_id = ${f.departmentId}` : sql``}
+    ${f.status ? sql`and p.status = ${f.status}` : sql``}
+    ${f.mine ? sql`and p.created_by = ${f.userId}` : sql``}
+    ${f.from ? sql`and p.created_at >= ${f.from}::date` : sql``}
+    ${f.to ? sql`and p.created_at < ${f.to}::date + 1` : sql``}
+    ${term ? sql`and p.title ilike ${"%" + term + "%"}` : sql``}
+    ${f.favorites ? sql`and exists (select 1 from favorites fv join poster_designs fd on fd.id = fv.design_id where fv.user_id = ${f.userId} and fd.project_id = p.id)` : sql``}`;
 
-  if (f.organizationId) query = query.eq("organization_id", f.organizationId);
-  if (f.schoolId) query = query.eq("school_id", f.schoolId);
-  if (f.departmentId) query = query.eq("department_id", f.departmentId);
-  if (f.status) query = query.eq("status", f.status);
-  if (f.mine && f.userId) query = query.eq("created_by", f.userId);
-  if (f.from) query = query.gte("created_at", `${f.from}T00:00:00Z`);
-  if (f.to) query = query.lte("created_at", `${f.to}T23:59:59Z`);
-  if (f.q) {
-    const term = f.q.replace(/[%,()]/g, " ").trim().slice(0, 80);
-    if (term) query = query.ilike("title", `%${term}%`);
-  }
-
-  if (f.favorites && f.userId) {
-    const { data: favs } = await supabase.from("favorites").select("design:poster_designs(project_id)").eq("user_id", f.userId);
-    const ids = [...new Set((favs ?? []).map((r) => (r.design as unknown as { project_id: string } | null)?.project_id).filter(Boolean))] as string[];
-    if (ids.length === 0) return { items: [], total: 0, page, pageSize };
-    query = query.in("id", ids);
-  }
-
-  const { data, count, error } = await query.range((page - 1) * pageSize, page * pageSize - 1);
-  if (error) throw error;
-  const projects = data ?? [];
-
-  // cover design per project: the selected design, else concept 0
-  const ids = projects.map((p) => p.id);
-  const covers = new Map<string, { id: string; thumbnail_url: string | null; width: number; height: number }>();
-  if (ids.length) {
-    const { data: designs } = await supabase
-      .from("poster_designs")
-      .select("id, project_id, thumbnail_url, width, height, concept_index")
-      .in("project_id", ids)
-      .order("concept_index", { ascending: true });
-    for (const p of projects) {
-      const list = (designs ?? []).filter((d) => d.project_id === p.id);
-      const cover = list.find((d) => d.id === p.selected_design_id) ?? list[0];
-      if (cover) covers.set(p.id, cover);
-    }
-  }
-  return { items: projects.map((p) => ({ ...p, cover: covers.get(p.id) ?? null })), total: count ?? 0, page, pageSize };
+  const [{ total }] = await sql<{ total: number }[]>`select count(*)::int as total from poster_projects p where ${where}`;
+  const items = await sql`
+    select p.id, p.title, p.status, p.category, p.created_at, p.updated_at, p.organization_id, p.school_id, p.department_id,
+           p.created_by, p.selected_design_id, p.is_official, p.format,
+           json_build_object('name', o.name) as organization,
+           case when s.id is null then null else json_build_object('name', s.name) end as school,
+           case when d.id is null then null else json_build_object('name', d.name) end as department,
+           case when c.id is null then null else json_build_object('person_name', coalesce(nullif(c.person_name, ''), concat_ws(' ', c.programme_title, c.programme_subtitle)), 'achievement_title', coalesce(nullif(c.achievement_title, ''), case when c.poster_type = 'admission' then 'Admissions' else c.poster_title end)) end as content,
+           cover.cover
+    from poster_projects p
+    join organizations o on o.id = p.organization_id
+    left join schools s on s.id = p.school_id
+    left join departments d on d.id = p.department_id
+    left join poster_content c on c.project_id = p.id
+    left join lateral (
+      select json_build_object('id', x.id, 'thumbnail_url', x.thumbnail_url, 'width', x.width, 'height', x.height) as cover
+      from poster_designs x where x.project_id = p.id
+      order by (x.id = p.selected_design_id) desc, x.created_at desc, x.concept_index
+      limit 1
+    ) cover on true
+    where ${where}
+    order by p.updated_at desc
+    limit ${pageSize} offset ${(page - 1) * pageSize}`;
+  return { items, total, page, pageSize };
 }
 
-export function rowsToLayers(rows: PosterLayerRow[]): PosterLayer[] {
+export function rowsToLayers(rows: readonly PosterLayerRow[]): PosterLayer[] {
   return [...rows]
     .sort((a, b) => a.layer_order - b.layer_order)
     .map((r) => ({ id: r.id, type: r.type, name: r.name, role: (r.role ?? undefined) as PosterLayer["role"], locked: r.locked, props: r.props }) as PosterLayer);
 }
 
-export async function getPosterDetail(supabase: SupabaseClient, id: string) {
-  const { data: project, error } = await supabase
-    .from("poster_projects")
-    .select("*, organization:organizations(id, name, approval_required, branding_locked), school:schools(name), department:departments(name)")
-    .eq("id", id)
-    .maybeSingle();
-  if (error) throw error;
+export async function loadLayers(sql: Sql, designId: string) {
+  return rowsToLayers(await sql<PosterLayerRow[]>`select * from poster_layers where design_id = ${designId} order by layer_order`);
+}
+
+export async function getPosterDetail(sql: Sql, id: string) {
+  const [project] = await sql`
+    select p.*,
+           json_build_object('id', o.id, 'name', o.name, 'approval_required', o.approval_required, 'branding_locked', o.branding_locked) as organization,
+           case when s.id is null then null else json_build_object('name', s.name) end as school,
+           case when d.id is null then null else json_build_object('name', d.name) end as department
+    from poster_projects p
+    join organizations o on o.id = p.organization_id
+    left join schools s on s.id = p.school_id
+    left join departments d on d.id = p.department_id
+    where p.id = ${id}`;
   if (!project) return null;
-  const [content, designs, generation, approvals, comments] = await Promise.all([
-    supabase.from("poster_content").select("*").eq("project_id", id).maybeSingle(),
-    supabase.from("poster_designs").select("id, name, concept_index, width, height, thumbnail_url, artwork_source, design_spec, version, download_count, created_at, generation_id").eq("project_id", id).order("created_at", { ascending: false }).order("concept_index"),
-    supabase.from("poster_generations").select("*").eq("project_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    supabase.from("approval_requests").select("*").eq("project_id", id).order("created_at", { ascending: false }),
-    supabase.from("approval_comments").select("*").eq("project_id", id).order("created_at", { ascending: true }),
+  const [[content], designs, [latestGeneration], approvals, comments] = await Promise.all([
+    sql`select * from poster_content where project_id = ${id}`,
+    sql`select id, name, concept_index, width, height, thumbnail_url, artwork_source, design_spec, version, download_count, created_at, generation_id
+        from poster_designs where project_id = ${id} order by created_at desc, concept_index`,
+    sql`select * from poster_generations where project_id = ${id} order by created_at desc limit 1`,
+    sql`select * from approval_requests where project_id = ${id} order by created_at desc`,
+    sql`select * from approval_comments where project_id = ${id} order by created_at`,
   ]);
-  const authorIds = [...new Set([project.created_by, ...(comments.data ?? []).map((c) => c.author_id), ...(approvals.data ?? []).flatMap((a) => [a.requested_by, a.reviewer_id]).filter(Boolean)])];
-  const { data: people } = await supabase.from("profiles").select("id, full_name, email").in("id", authorIds);
+  const ids = [...new Set([project.created_by, ...comments.map((c) => c.author_id), ...approvals.flatMap((a) => [a.requested_by, a.reviewer_id])].filter(Boolean))] as string[];
+  const people = ids.length ? await sql<{ id: string; name: string }[]>`select id, coalesce(nullif(full_name, ''), email) as name from users where id = any(${ids}::uuid[])` : [];
   return {
     project,
-    content: content.data,
-    designs: designs.data ?? [],
-    latestGeneration: generation.data,
-    approvals: approvals.data ?? [],
-    comments: comments.data ?? [],
-    people: Object.fromEntries((people ?? []).map((p) => [p.id, p.full_name || p.email || "User"])),
+    content: content ?? null,
+    designs: [...designs],
+    latestGeneration: latestGeneration ?? null,
+    approvals: [...approvals],
+    comments: [...comments],
+    people: Object.fromEntries(people.map((p) => [p.id, p.name])),
   };
 }

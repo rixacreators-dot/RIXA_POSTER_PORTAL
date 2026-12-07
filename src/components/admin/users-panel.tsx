@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus, Search, ShieldPlus, UserMinus, UserPlus, X } from "lucide-react";
+import { Copy, KeyRound, Plus, Search, ShieldPlus, UserMinus, UserPlus, X } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 import { useSession } from "@/components/shell/session-provider";
@@ -15,7 +15,7 @@ import { api } from "@/lib/api/client";
 import { ROLE_LABELS, type AppRole, type Department, type School, type UserRoleRow } from "@/types/database";
 
 type AdminUser = {
-  id: string; email: string | null; full_name: string | null; designation: string | null; is_active: boolean; created_at: string;
+  id: string; email: string | null; full_name: string | null; designation: string | null; is_active: boolean; created_at: string; pending: boolean; last_login_at: string | null;
   memberships: { organization_id: string; school_id: string | null; department_id: string | null }[];
   roles: UserRoleRow[];
 };
@@ -33,6 +33,7 @@ export function UsersPanel() {
   const [roleFor, setRoleFor] = React.useState<AdminUser | null>(null);
   const [removing, setRemoving] = React.useState<AdminUser | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [shareLink, setShareLink] = React.useState<{ title: string; email: string | null; url: string } | null>(null);
 
   const schoolName = (id: string | null) => schools.data?.find((s) => s.id === id)?.name;
   const deptName = (id: string | null) => departments.data?.find((d) => d.id === id)?.name;
@@ -55,6 +56,20 @@ export function UsersPanel() {
 
   const revoke = (r: UserRoleRow) => act(() => api(`/api/admin/roles?id=${r.id}`, { method: "DELETE" }), "Role revoked");
   const setActive = (u: AdminUser, isActive: boolean) => orgId && act(() => api(`/api/admin/users/${u.id}`, { method: "PATCH", json: { organizationId: orgId, isActive } }), isActive ? "Account activated" : "Account deactivated");
+
+  const sendLink = async (u: AdminUser) => {
+    if (!orgId) return;
+    setBusy(true);
+    try {
+      const res = await api<{ purpose: "invite" | "reset"; emailed: boolean; link: string | null }>(`/api/admin/users/${u.id}/reset-link`, { method: "POST", json: { organizationId: orgId } });
+      if (res.link) setShareLink({ title: res.purpose === "invite" ? "Invitation link" : "Password reset link", email: u.email, url: res.link });
+      else toast.success(res.purpose === "invite" ? "Invitation email sent again" : "Password reset email sent");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   if (users.error) return <ErrorState message={users.error} onRetry={users.reload} />;
 
@@ -84,7 +99,7 @@ export function UsersPanel() {
                   <tr key={u.id} className="border-b border-border last:border-0">
                     <td className="px-4 py-3">
                       <p className="font-semibold">{u.full_name || "—"}{u.id === me.id && <span className="ml-1.5 text-xs font-normal text-subtle">(you)</span>}</p>
-                      <p className="text-xs text-muted">{u.email}</p>
+                      <p className="text-xs text-muted">{u.email}{u.pending && <Badge tone="amber" className="ml-1.5">Invite pending</Badge>}</p>
                     </td>
                     <td className="px-4 py-3 text-xs text-muted">{[schoolName(m?.school_id ?? null), deptName(m?.department_id ?? null)].filter(Boolean).join(" · ") || "—"}</td>
                     <td className="px-4 py-3">
@@ -103,7 +118,12 @@ export function UsersPanel() {
                       </div>
                     </td>
                     <td className="px-4 py-3">{orgId && u.id !== me.id ? <Switch checked={u.is_active} onChange={(v) => setActive(u, v)} label="" disabled={busy} /> : <Badge tone={u.is_active ? "green" : "red"}>{u.is_active ? "Active" : "Inactive"}</Badge>}</td>
-                    <td className="px-4 py-3 text-right">{orgId && u.id !== me.id && m && <Button size="sm" variant="ghost" onClick={() => setRemoving(u)} aria-label={`Remove ${u.full_name}`}><UserMinus /></Button>}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      {orgId && u.id !== me.id && m && u.is_active && (
+                        <Button size="sm" variant="ghost" onClick={() => sendLink(u)} disabled={busy} title={u.pending ? "Re-send invitation" : "Send password reset link"} aria-label={`${u.pending ? "Re-send invitation to" : "Send password reset link to"} ${u.full_name}`}><KeyRound /></Button>
+                      )}
+                      {orgId && u.id !== me.id && m && <Button size="sm" variant="ghost" onClick={() => setRemoving(u)} aria-label={`Remove ${u.full_name}`}><UserMinus /></Button>}
+                    </td>
                   </tr>
                 );
               })}
@@ -114,10 +134,11 @@ export function UsersPanel() {
 
       {orgId && (
         <>
-          <InviteDialog open={inviting} onClose={() => setInviting(false)} orgId={orgId} schools={schools.data ?? []} departments={departments.data ?? []} onDone={() => { setInviting(false); users.reload(); }} />
+          <InviteDialog open={inviting} onClose={() => setInviting(false)} orgId={orgId} schools={schools.data ?? []} departments={departments.data ?? []} onDone={(link) => { setInviting(false); users.reload(); if (link) setShareLink(link); }} />
           <RoleDialog user={roleFor} onClose={() => setRoleFor(null)} orgId={orgId} schools={schools.data ?? []} departments={departments.data ?? []} onDone={() => { setRoleFor(null); users.reload(); }} />
         </>
       )}
+      <ShareLinkDialog link={shareLink} onClose={() => setShareLink(null)} />
       <ConfirmDialog
         open={!!removing}
         onClose={() => setRemoving(null)}
@@ -151,7 +172,25 @@ function PlacementFields({ role, schoolId, setSchoolId, departmentId, setDepartm
   );
 }
 
-function InviteDialog({ open, onClose, orgId, schools, departments, onDone }: { open: boolean; onClose: () => void; orgId: string; schools: School[]; departments: Department[]; onDone: () => void }) {
+/** Shown when email isn't configured: the admin copies the one-time link and passes it on. */
+function ShareLinkDialog({ link, onClose }: { link: { title: string; email: string | null; url: string } | null; onClose: () => void }) {
+  const copy = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link.url);
+      toast.success("Link copied");
+    } catch {
+      toast.error("Couldn't copy. Select the link and copy it manually.");
+    }
+  };
+  return (
+    <Dialog open={!!link} onClose={onClose} title={link?.title ?? ""} description={`Email isn't configured, so send this one-time link to ${link?.email ?? "the user"} yourself. Anyone with the link can set this account's password.`} footer={<><Button variant="ghost" onClick={onClose}>Done</Button><Button onClick={copy}><Copy /> Copy link</Button></>}>
+      <Input readOnly value={link?.url ?? ""} onFocus={(e) => e.currentTarget.select()} aria-label="One-time link" className="font-mono text-xs" />
+    </Dialog>
+  );
+}
+
+function InviteDialog({ open, onClose, orgId, schools, departments, onDone }: { open: boolean; onClose: () => void; orgId: string; schools: School[]; departments: Department[]; onDone: (link: { title: string; email: string; url: string } | null) => void }) {
   const [email, setEmail] = React.useState("");
   const [fullName, setFullName] = React.useState("");
   const [role, setRole] = React.useState<AppRole>("faculty");
@@ -161,11 +200,12 @@ function InviteDialog({ open, onClose, orgId, schools, departments, onDone }: { 
   const submit = async () => {
     setBusy(true);
     try {
-      const res = await api<{ invited: boolean }>("/api/admin/users", { method: "POST", json: { email, fullName, role, organizationId: orgId, schoolId: schoolId || null, departmentId: departmentId || null } });
-      toast.success(res.invited ? "Invitation email sent" : "Existing account added to the organization");
+      const res = await api<{ invited: boolean; emailed: boolean; inviteLink: string | null }>("/api/admin/users", { method: "POST", json: { email, fullName, role, organizationId: orgId, schoolId: schoolId || null, departmentId: departmentId || null } });
+      toast.success(!res.invited ? "Existing account added to the organization" : res.emailed ? "Invitation email sent" : "User added. Share the invitation link with them.");
+      const link = res.inviteLink ? { title: "Invitation link", email, url: res.inviteLink } : null;
       setEmail("");
       setFullName("");
-      onDone();
+      onDone(link);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -173,7 +213,7 @@ function InviteDialog({ open, onClose, orgId, schools, departments, onDone }: { 
     }
   };
   return (
-    <Dialog open={open} onClose={onClose} title="Invite user" description="New users receive an email to set their password." footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={submit} loading={busy} disabled={!email || !fullName}><UserPlus /> Invite</Button></>}>
+    <Dialog open={open} onClose={onClose} title="Invite user" description="New users get a one-time link to choose their password (by email when email is configured)." footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={submit} loading={busy} disabled={!email || !fullName}><UserPlus /> Invite</Button></>}>
       <div className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Full name" htmlFor="inv-name" required><Input id="inv-name" value={fullName} onChange={(e) => setFullName(e.target.value)} /></Field>
