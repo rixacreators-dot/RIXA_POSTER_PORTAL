@@ -17,7 +17,7 @@ import type { AiSettings } from "@/modules/ai/providers";
 type Response = {
   settings: AiSettings & { organization_id: string | null };
   inherited: boolean;
-  credentials: { anthropic: boolean; openai: boolean; stability: boolean; defaultLlm: string; defaultImage: string; defaultModels: Record<string, string> };
+  credentials: { anthropic: boolean; openai: boolean; stability: boolean; cloudflare: boolean; defaultLlm: string; defaultImage: string; defaultModels: Record<string, string> };
   usage: { jobs: number; failed: number; partial: number; demo: number; images: number; tokens: number; costUsd: number };
 };
 
