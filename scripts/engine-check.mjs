@@ -140,10 +140,11 @@ for (const [kind, c] of [["admission", admission], ["achievement", achievement]]
         const logo = doc.layers.find((l) => l.role === "official_logo");
         check(!!logo && logo.locked === true && logo.props.fit === "contain", `${tag}: official logo missing, unlocked or not 'contain'`);
         const qrLayer = doc.layers.find((l) => l.role === "qr_code");
-        check(!!qrLayer && qrLayer.locked === true, `${tag}: QR code missing or unlocked`);
+        if (kind === "admission") check(!!qrLayer && qrLayer.locked === true, `${tag}: QR code missing or unlocked`);
+        else check(!qrLayer && !doc.layers.some((l) => l.role === "cta" || l.role === "contact" || l.role === "tagline"), `${tag}: achievement posters must show only the entered data (no QR, contact, CTA or tagline)`);
         check(doc.layers.some((l) => l.role === (kind === "admission" ? "programme_title" : "person_name")), `${tag}: main title missing`);
         check(doc.layers.filter((l) => l.role === "highlights").length >= 3, `${tag}: expected at least 3 highlights`);
-        check(doc.layers.some((l) => l.role === "cta"), `${tag}: call to action missing`);
+        if (kind === "admission") check(doc.layers.some((l) => l.role === "cta"), `${tag}: call to action missing`);
         check(doc.layers.some((l) => l.role === "person_photo") === assets.personPhotos.length > 0, `${tag}: photo presence mismatch`);
         for (const l of doc.layers) {
           if (l.type === "background" || l.role === "decoration") continue;

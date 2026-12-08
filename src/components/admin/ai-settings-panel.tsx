@@ -94,10 +94,11 @@ function SettingsForm({ data, orgId, onSaved }: { data: Response; orgId: string 
                 <option value="auto">Auto (first configured)</option>
                 <option value="openai">OpenAI Images</option>
                 <option value="stability">Stability AI</option>
+                <option value="cloudflare">Cloudflare Workers AI (free daily)</option>
                 <option value="none">None (procedural backgrounds)</option>
               </Select>
             </Field>
-            <Field label="Image model override" htmlFor="img-model" hint={`Default: ${s.image_provider === "stability" ? c.defaultModels.stability : c.defaultModels.openaiImage}`}>
+            <Field label="Image model override" htmlFor="img-model" hint={`Default: ${s.image_provider === "stability" ? c.defaultModels.stability : s.image_provider === "cloudflare" ? c.defaultModels.cloudflare : c.defaultModels.openaiImage}`}>
               <Input id="img-model" value={s.image_model ?? ""} onChange={(e) => set("image_model", e.target.value || null)} placeholder="Leave empty for the default" />
             </Field>
             <div className="sm:col-span-2"><Switch checked={s.force_demo_mode} onChange={(v) => set("force_demo_mode", v)} label="Force demo mode (never call paid providers)" /></div>
@@ -121,7 +122,7 @@ function SettingsForm({ data, orgId, onSaved }: { data: Response; orgId: string 
           <CardHeader title="Server credentials" />
           <CardBody>
             <ul className="space-y-2.5 text-sm">
-              {([["anthropic", "Anthropic"], ["openai", "OpenAI"], ["stability", "Stability AI"]] as const).map(([k, label]) => (
+              {([["anthropic", "Anthropic"], ["openai", "OpenAI"], ["stability", "Stability AI"], ["cloudflare", "Cloudflare Workers AI"]] as const).map(([k, label]) => (
                 <li key={k} className="flex items-center justify-between">
                   <span>{label}</span>
                   {c[k] ? <Badge tone="green"><CheckCircle2 className="h-3 w-3" /> Configured</Badge> : <Badge><CircleDashed className="h-3 w-3" /> Not set</Badge>}

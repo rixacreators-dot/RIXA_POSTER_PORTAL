@@ -8,7 +8,7 @@ import { imageSize, isSafeSvg, sniffMime, storeFile } from "@/lib/storage/assets
 const fieldsSchema = z.object({
   organizationId: z.string().uuid(),
   projectId: z.string().uuid().nullable(),
-  kind: z.enum(["person_photo", "achievement_photo", "event_photo", "logo", "supporting", "background", "qr"]),
+  kind: z.enum(["person_photo", "achievement_photo", "event_photo", "logo", "supporting", "background", "qr", "header"]),
 });
 
 /** Validated image upload (magic-byte type check, size limit, SVG sanitisation) stored in Cloudflare R2. */

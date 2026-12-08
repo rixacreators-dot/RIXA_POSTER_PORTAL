@@ -33,7 +33,7 @@ export const DELETE = withApi(async (req) => {
     where organization_id = ${asset.organization_id} and (props->>'src' = ${asset.public_url} or props->>'imageUrl' = ${asset.public_url})`;
   if (n > 0) throw new ApiError(409, `This image is used in ${n} poster layer(s). Replace it there first.`);
   const [{ refs }] = await sql<{ refs: number }[]>`
-    select (select count(*) from organizations where logo_url = ${asset.public_url} or qr_url = ${asset.public_url})
+    select (select count(*) from organizations where logo_url = ${asset.public_url} or qr_url = ${asset.public_url} or header_url = ${asset.public_url})
          + (select count(*) from schools where logo_url = ${asset.public_url})
          + (select count(*) from departments where logo_url = ${asset.public_url}) as refs`;
   if (Number(refs) > 0) throw new ApiError(409, "This image is part of the official branding (a logo or the QR code). Replace it in Branding first.");

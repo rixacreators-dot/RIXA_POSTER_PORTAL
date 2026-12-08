@@ -27,7 +27,7 @@ const nextConfig: NextConfig = {
     ],
   },
   // Fabric ships an optional node-canvas backend; keep it out of server bundles.
-  serverExternalPackages: ["canvas", "jsdom"],
+  serverExternalPackages: ["canvas", "jsdom", "onnxruntime-node", "sharp"],
   async headers() {
     return [
       {

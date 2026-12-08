@@ -8,6 +8,8 @@ import { estimateCost, resolveImage, resolveLlm, type AiSettings } from "@/modul
 import { withRetry } from "@/modules/ai/retry";
 import type { Usage } from "@/modules/ai/types";
 import { storeFile } from "@/lib/storage/assets";
+import { localGet } from "@/lib/storage/local";
+import { cutoutPerson } from "@/lib/image/cutout";
 import { logActivity } from "@/lib/api/activity";
 import { TYPOGRAPHY } from "./catalog";
 import { buildInstitutionalArtworkPrompt, composeInstitutional, INST_LAYOUTS, resolveInstTheme, selectInstitutionalDirections } from "./institutional";
@@ -40,8 +42,8 @@ async function update(sql: Sql, id: string, patch: Record<string, unknown>) {
 }
 
 export async function loadBranding(sql: Sql, organizationId: string, schoolId: string | null, departmentId: string | null): Promise<BrandingInput> {
-  const [org] = await sql<{ logo_url: string | null; qr_url: string | null; website: string | null; contact_phone: string | null; primary_color: string; secondary_color: string; accent_color: string; logo_position: BrandingInput["logoPosition"]; branding_locked: boolean; school_logo: string | null; department_logo: string | null }[]>`
-    select o.logo_url, o.qr_url, o.website, o.contact_phone, o.primary_color, o.secondary_color, o.accent_color, o.logo_position, o.branding_locked,
+  const [org] = await sql<{ logo_url: string | null; qr_url: string | null; header_url: string | null; website: string | null; contact_phone: string | null; primary_color: string; secondary_color: string; accent_color: string; logo_position: BrandingInput["logoPosition"]; branding_locked: boolean; school_logo: string | null; department_logo: string | null }[]>`
+    select o.logo_url, o.qr_url, o.header_url, o.website, o.contact_phone, o.primary_color, o.secondary_color, o.accent_color, o.logo_position, o.branding_locked,
            (select logo_url from schools where id = ${schoolId}::uuid and organization_id = o.id) as school_logo,
            (select logo_url from departments where id = ${departmentId}::uuid and organization_id = o.id) as department_logo
     from organizations o where o.id = ${organizationId}`;
@@ -56,6 +58,7 @@ export async function loadBranding(sql: Sql, organizationId: string, schoolId: s
     logoPosition: org.logo_position,
     brandingLocked: org.branding_locked,
     qrUrl: org.qr_url,
+    headerUrl: org.header_url,
     website: org.website,
     contactPhone: org.contact_phone,
   };
@@ -80,6 +83,35 @@ async function resolveQr(sql: Sql, job: GenerationJob, branding: BrandingInput, 
     return stored.publicUrl;
   } catch (err) {
     warnings.push(`The QR code could not be created (${(err as Error).message}); the footer was laid out without it.`);
+    return null;
+  }
+}
+
+/**
+ * Cuts the person out of the first person photo (background removed, face untouched) so the
+ * composer can stand them on the poster like a studio composite. Falls back to the framed photo.
+ */
+async function resolveCutout(sql: Sql, job: GenerationJob, warnings: string[]): Promise<{ url: string; width: number; height: number } | null> {
+  const src = job.assets.personPhotos[0];
+  if (!src || process.env.CUTOUT_DISABLED === "true") return null;
+  try {
+    let bytes: Uint8Array;
+    if (src.startsWith("/api/files/")) bytes = await localGet(decodeURIComponent(src.slice("/api/files/".length)));
+    else {
+      const res = await fetch(src);
+      if (!res.ok) throw new Error(`photo download failed (${res.status})`);
+      bytes = new Uint8Array(await res.arrayBuffer());
+    }
+    const cut = await cutoutPerson(bytes);
+    if (!cut) return null;
+    const png = new Uint8Array(cut.png);
+    const stored = await storeFile(job.organizationId, "cutout", png, "image/png");
+    await sql`
+      insert into uploaded_assets (organization_id, project_id, uploaded_by, kind, storage_path, public_url, mime_type, size_bytes, width, height)
+      values (${job.organizationId}, ${job.projectId}, ${job.requestedBy}, 'cutout', ${stored.path}, ${stored.publicUrl}, 'image/png', ${png.byteLength}, ${cut.width}, ${cut.height})`;
+    return { url: stored.publicUrl, width: cut.width, height: cut.height };
+  } catch (err) {
+    warnings.push(`The person photo could not be cut out (${(err as Error).message}); it was placed in a frame instead.`);
     return null;
   }
 }
@@ -133,6 +165,7 @@ export async function runGeneration(sql: Sql, job: GenerationJob) {
     // Wizard-uploaded logos are placed alongside (never instead of) the official logo.
     const branding = await loadBranding(sql, job.organizationId, job.schoolId, job.departmentId);
     const qrUrl = await resolveQr(sql, job, branding, warnings);
+    const cutout = await resolveCutout(sql, job, warnings);
 
     // 6. artwork per concept
     let completed = 0;
@@ -142,7 +175,7 @@ export async function runGeneration(sql: Sql, job: GenerationJob) {
       if (!imageProvider) return { url: null as string | null, source: llm ? ("procedural" as const) : ("demo" as const), prompt };
       try {
         const result = await withRetry(() => imageProvider.generate(prompt, aspectFor(job.format.width, job.format.height)), { attempts: 3 });
-        usage.images += 1;
+        if (imageProvider.id !== "cloudflare") usage.images += 1; // Cloudflare's daily allowance is free: don't bill it
         const stored = await storeFile(job.organizationId, "artwork", result.bytes, result.mimeType);
         await sql`
           insert into uploaded_assets (organization_id, project_id, uploaded_by, kind, storage_path, public_url, mime_type, size_bytes)
@@ -172,6 +205,7 @@ export async function runGeneration(sql: Sql, job: GenerationJob) {
         assets: job.assets,
         artworkUrl: artwork[i].url,
         qrUrl,
+        cutout,
       });
       composed.warnings.forEach((w) => warnings.push(`Concept ${i + 1}: ${w}`));
       const spec: DesignSpec = {

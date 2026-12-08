@@ -29,6 +29,7 @@ export const organizationSchema = z.object({
   approval_required: z.boolean().default(false),
   contact_phone: optionalText(40),
   qr_url: optionalAssetUrl,
+  header_url: optionalAssetUrl,
 });
 export const organizationUpdateSchema = organizationSchema.partial();
 
@@ -229,7 +230,7 @@ export const aiSettingsSchema = z.object({
   organization_id: uuid.nullable(),
   llm_provider: z.enum(["auto", "anthropic", "openai", "none"]),
   llm_model: optionalText(80),
-  image_provider: z.enum(["auto", "openai", "stability", "none"]),
+  image_provider: z.enum(["auto", "openai", "stability", "cloudflare", "none"]),
   image_model: optionalText(80),
   force_demo_mode: z.boolean(),
   max_concepts: z.union([z.literal(4), z.literal(6), z.literal(8)]),

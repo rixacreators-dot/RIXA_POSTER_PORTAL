@@ -40,6 +40,7 @@ export type Organization = {
   approval_required: boolean;
   contact_phone: string | null;
   qr_url: string | null;
+  header_url: string | null;
   created_at: string;
   updated_at: string;
 };

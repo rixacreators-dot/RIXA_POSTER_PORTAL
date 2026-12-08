@@ -20,7 +20,7 @@ export interface LlmProvider {
 export type ImageAspect = "portrait" | "square" | "landscape" | "story";
 
 export interface ImageProvider {
-  readonly id: "openai" | "stability";
+  readonly id: "openai" | "stability" | "cloudflare";
   readonly model: string;
   generate(prompt: string, aspect: ImageAspect): Promise<{ bytes: Uint8Array; mimeType: "image/png" | "image/jpeg" | "image/webp"; usage: Usage }>;
 }

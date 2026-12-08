@@ -216,6 +216,8 @@ export type BrandingInput = {
   brandingLocked: boolean;
   /** official QR code image (uploaded in Branding); generated from the website when absent */
   qrUrl?: string | null;
+  /** official header banner placed across the top instead of individual logos */
+  headerUrl?: string | null;
   website?: string | null;
   contactPhone?: string | null;
 };

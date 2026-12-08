@@ -190,18 +190,34 @@ export function selectInstitutionalDirections(input: InstVariationInput): Design
 
 export function buildInstitutionalArtworkPrompt(direction: DesignDirection, brief: DesignBrief, content: PosterContent): string {
   const theme = INST_THEME_MAP[direction.themeKey] ?? INST_THEMES[0];
-  const subject =
-    content.posterType === "admission"
-      ? `a university admissions poster for the programme "${[content.programmeTitle, content.programmeSubtitle].filter(Boolean).join(" ")}"`
-      : `a university appreciation poster (${brief.category.replace(/_/g, " ")})`;
+  const admission = content.posterType === "admission";
+  // what the poster is actually about, in the user's own words (trimmed), so the scene fits this poster
+  const about = (admission
+    ? [content.programmeTitle, content.programmeSubtitle, ...(content.highlights ?? []).slice(0, 3)]
+    : [content.achievementTitle, content.awardName, content.eventName, content.achievementDescription])
+    .map((s) => (s ?? "").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("; ")
+    .slice(0, 320);
+  const subject = admission
+    ? `a university admissions poster for the programme ${[content.programmeTitle, content.programmeSubtitle].filter(Boolean).join(" ")}`
+    // no quotation marks: image models copy quoted words onto objects as (misspelt) writing
+    : `a university appreciation poster; the theme is ${(about || brief.category.replace(/_/g, " ")).replace(/["'@#]/g, "")}`;
+  // the person stands on the hero side; keep the text side calm
+  const heroRight = !["inst_mirror", "inst_split_mirror"].includes(direction.layoutKey);
+  const centred = direction.layoutKey === "inst_spotlight";
   return [
-    `Bright, airy, photographic background scene for ${subject}.`,
-    `Show an environment that evokes the subject, using these motifs: ${brief.motifs.slice(0, 4).join(", ")}.`,
+    `Premium key-visual background artwork for ${subject}, like a poster designed in Photoshop by a top agency.`,
+    admission && about ? `The programme: ${about}.` : "",
+    `Build a creative, symbolic scene from objects and environments that clearly evoke this subject (${brief.motifs.slice(0, 4).join(", ")}), with depth, dramatic soft lighting, light rays, subtle bokeh and elegant 3D abstract shapes.`,
     `Colour atmosphere: ${theme.art}.`,
-    `Composition: the top third and the left side are soft, light and uncluttered so text can sit on them; the scene's detail sits low and to the right.`,
-    `Strictly no people, no faces, no hands, no text, no letters, no numbers, no logos, no emblems, no flags.`,
-    `Clean, high-end advertising photography, soft depth of field.`,
-  ].join(" ");
+    centred
+      ? `Composition: the top 45% is soft and uncluttered for the headline; the centre-bottom is a glowing stage-like space where a person will be placed later; the main symbolic details sit on both sides of it.`
+      : `Composition: the top 25% is soft and uncluttered for the header; the ${heroRight ? "left" : "right"} half is calm with low detail for text; the ${heroRight ? "right" : "left"} half has a glowing backdrop where a person will be placed later, with the symbolic details around it.`,
+    `Every object and surface is plain and blank, with no writing, labels or signs on it.`,
+    `Strictly no people, no faces, no hands, no text, no letters, no numbers, no logos, no emblems, no flags, no watermarks.`,
+    `Ultra high quality, crisp, cinematic advertising look.`,
+  ].filter(Boolean).join(" ");
 }
 
 /* ------------------------------------------------------------------ */
@@ -219,6 +235,8 @@ export type InstComposeInput = {
   artworkUrl?: string | null;
   /** QR code image: the uploaded official QR, or one generated from the website */
   qrUrl?: string | null;
+  /** the first person photo with its background removed (transparent PNG, trimmed to the person) */
+  cutout?: { url: string; width: number; height: number } | null;
 };
 
 type Align = "left" | "center" | "right";
@@ -237,7 +255,8 @@ const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 /** fitFontSize, but also small enough that the longest word fits on one line (renderers never break inside a word). */
 function fitWords(text: string, max: number, min: number, width: number, widthFactor: number, maxLines: number, charSpacing = 0, uppercase = false) {
-  const longest = Math.max(1, ...text.split(/\s+/).map((w) => w.length));
+  // split only on breaking whitespace: a no-break space joins two words into one unbreakable unit
+  const longest = Math.max(1, ...text.split(/[ \t\r\n]+/).map((w) => w.length));
   const perChar = widthFactor * (uppercase ? 1.12 : 1) + charSpacing / 1000;
   const byWord = (width * 0.96) / (longest * perChar);
   return Math.max(Math.min(min, byWord), Math.round(Math.min(fitFontSize(text, max, min, width, widthFactor, maxLines, charSpacing, uppercase), byWord)));
@@ -345,7 +364,9 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
   const typo: TypographySet = TYPOGRAPHY[direction.typographyKey] ?? TYPOGRAPHY.modern_sans;
   const rng: Rng = mulberry32(direction.seed);
   const flag = (name: string, fallback: string) => direction.elements.find((e) => e.startsWith(`${name}:`))?.split(":")[1] ?? fallback;
-  const bandEdge = flag("band", "flat");
+  const bandEdgeFlag = flag("band", "flat");
+  // the slim achievement strip is too thin for the inset card
+  const bandEdge = content.posterType !== "admission" && bandEdgeFlag === "inset" ? "flat" : bandEdgeFlag;
   const qrSide = flag("qr", "left");
   const decor = flag("decor", "dots");
   const admission = content.posterType === "admission";
@@ -361,9 +382,11 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
   const text = (name: string, role: NonNullable<PosterLayer["role"]>, props: Extract<PosterLayer, { type: "text" }>["props"], locked?: boolean) =>
     layers.push({ id: id(), type: "text", name, role, locked, props });
 
-  const headerH = S * 0.12;
+  const headerH = S * (branding.headerUrl ? 0.14 : 0.12);
   const headerY = m * 0.75;
-  const bandH = Math.max(S * 0.2, H * 0.155);
+  // achievement posters show only what was entered: a slim brand strip instead of the QR / contact / call-to-action footer
+  const footerText = admission ? "" : [content.schoolName, content.departmentName].map((s) => s?.trim()).filter(Boolean).join("  ·  ");
+  const bandH = admission ? Math.max(S * 0.2, H * 0.155) : S * (footerText ? 0.075 : 0.035);
   const bandTop = H - bandH;
   const top = headerY + headerH + S * 0.045;
   const bottom = bandTop;
@@ -371,6 +394,21 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
   const photo = assets.personPhotos[0] ?? assets.achievementPhotos[0] ?? assets.eventPhotos[0] ?? null;
   const ctx: Ctx = { W, H, S, m, top, bottom, land, hasPhoto: !!photo };
   const plan = (LAYOUTS[direction.layoutKey] ?? classic)(ctx);
+  if (!admission) {
+    // no generic tagline on achievement posters: give its space to the appreciation points or the photo
+    const tg = plan.tagline;
+    if (plan.card) {
+      const pad = S * 0.045;
+      plan.bullets = { ...plan.bullets, w: plan.card.w - 2 * pad };
+    } else if (tg && Math.abs(tg.x - plan.bullets.x) < 1 && tg.y >= plan.bullets.y) {
+      plan.bullets = { ...plan.bullets, h: tg.y + tg.h - plan.bullets.y };
+    } else if (tg) {
+      // tagline sat beside the photo: centre a wider hero instead
+      const w = Math.min(W * 0.6, plan.photo.w * 1.3);
+      plan.photo = { ...plan.photo, x: (W - w) / 2, w };
+    }
+    plan.tagline = null;
+  }
 
   /* 1. background ---------------------------------------------------- */
   layers.push({
@@ -378,8 +416,11 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
     props: {
       fill: { type: "linear", angle: 90, colors: theme.bg },
       imageUrl: input.artworkUrl ?? null,
+      // wash the AI artwork where the text sits: the left or right column on split layouts, the top elsewhere
       overlay: input.artworkUrl
-        ? { type: "linear", angle: 90, colors: [withAlpha(theme.bg[0], 0.92), withAlpha(theme.bg[1], 0.55), withAlpha(theme.bg[2], 0.12)] }
+        ? direction.layoutKey === "inst_split" || direction.layoutKey === "inst_split_mirror" || land
+          ? { type: "linear", angle: plan.title.x > W / 2 ? 180 : 0, colors: [withAlpha(theme.bg[0], 0.93), withAlpha(theme.bg[1], 0.78), withAlpha(theme.bg[2], 0.1)], stops: [0, 0.45, 0.75] }
+          : { type: "linear", angle: 90, colors: [withAlpha(theme.bg[0], 0.92), withAlpha(theme.bg[1], 0.55), withAlpha(theme.bg[2], 0.12)] }
         : null,
       overlayOpacity: 1,
     },
@@ -413,7 +454,28 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
   /* 3. hero photo, or a tagline medallion when there is no photo ---- */
   const ph = plan.photo;
   let medallion: Box | null = null;
-  if (photo) {
+  const cut = input.cutout && photo === assets.personPhotos[0] && input.cutout.width > 0 && input.cutout.height > 0 ? input.cutout : null;
+  if (cut && ph.clip !== "circle") {
+    // studio composite: the person stands on the footer band in front of a colour arch and a glow
+    const aspect = cut.width / cut.height;
+    let h = ph.h * 1.04;
+    let w = h * aspect;
+    if (w > ph.w) { w = ph.w; h = w / aspect; }
+    const left = ph.x + (ph.w - w) / 2;
+    const imgTop = bottom + S * 0.02 - h;
+    const archW = Math.min(ph.w * 0.92, w * 1.05);
+    const archTop = imgTop + h * 0.12;
+    shape("Hero glow", { shape: "circle", left: ph.x + ph.w / 2 - ph.w * 0.75, top: imgTop - ph.w * 0.2, width: ph.w * 1.5, height: ph.w * 1.5, fill: { type: "radial", colors: [withAlpha(theme.accent, theme.dark ? 0.4 : 0.3), withAlpha(theme.accent, 0)] } });
+    shape("Hero arch", { shape: "rect", left: ph.x + (ph.w - archW) / 2, top: archTop, width: archW, height: bottom - archTop + S * 0.02, rx: archW / 2, fill: { type: "linear", angle: 90, colors: [withAlpha(theme.band[0], 0.9), withAlpha(theme.band[1], 0.55)] } });
+    shape("Hero arch line", { shape: "rect", left: ph.x + (ph.w - archW) / 2 - S * 0.018, top: archTop - S * 0.018, width: archW + S * 0.036, height: bottom - archTop + S * 0.04, rx: archW / 2 + S * 0.018, fill: "rgba(0,0,0,0)", stroke: theme.highlight, strokeWidth: Math.max(2, S * 0.004), opacity: 0.7 });
+    layers.push({
+      id: id(), type: "image", name: "Hero cutout", role: "person_photo",
+      props: {
+        src: cut.url, left, top: imgTop, width: w, height: h, fit: "contain",
+        shadow: { color: theme.dark ? "rgba(0,0,0,0.5)" : "rgba(15,23,42,0.25)", blur: 34, offsetX: 0, offsetY: 16 },
+      },
+    });
+  } else if (photo) {
     if (ph.clip === "circle") {
       [1.1, 1.24].forEach((k, i) => {
         const d = ph.w * k;
@@ -448,7 +510,8 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
     ? dept && !programmeKey.includes(norm(dept)) && !norm(dept).includes(programmeKey) ? dept : ""
     : content.posterTitle;
   // Achievement posters: the person's name is the big title (as the programme is on admission posters).
-  const bigText = (admission ? content.programmeTitle : content.personName) || content.posterTitle;
+  // keep a trailing initial ("Vignesh M") on the same line as the word before it
+  const bigText = ((admission ? content.programmeTitle : content.personName) || content.posterTitle).trim().replace(/ (\S{1,2})$/, "\u00A0$1");
   const subText =
     (admission
       ? content.programmeSubtitle
@@ -501,7 +564,24 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
     ? []
     : [content.achievementTitle, content.awardName, content.eventName, ...(descAsPoints ? descLines.slice(0, 5) : []), formatDate(content.achievementDate)];
   const items = (content.highlights?.length ? content.highlights : derived).map((s) => (s ?? "").trim()).filter(Boolean).slice(0, 6);
-  const bx = plan.bullets;
+  let bx = plan.bullets;
+  // long appreciation lines read badly squeezed into chips: list them in a centred column instead
+  if (!admission && bx.chips && items.some((t) => t.length > 30)) bx = { ...bx, chips: false, x: W * 0.2, w: W * 0.6 };
+  const indent = S * 0.034;
+  const listTotal = (s: number) => items.reduce((acc, t) => acc + estimateHeight(t, s, bx.w - indent, 0.57, 1.2) + s * 0.55, 0);
+  let listSize = S * (admission ? 0.034 : 0.04);
+  while (listSize > S * 0.019 && listTotal(listSize) > bx.h) listSize *= 0.94;
+  if (plan.card && !admission && items.length && !bx.chips) {
+    // shrink the card to its content and centre it in the space, so it never sits half empty
+    const cd = plan.card;
+    const pad = S * 0.045;
+    const need = listTotal(listSize) + 2 * pad;
+    if (need < cd.h) {
+      const nh = Math.max(need, S * 0.16);
+      plan.card = { ...cd, y: cd.y + (cd.h - nh) / 2, h: nh };
+      bx = { ...bx, y: plan.card.y + pad + Math.max(0, (nh - need) / 2), h: nh - 2 * pad };
+    }
+  }
   if (plan.card) {
     const cd = plan.card;
     shape("Highlights card", { shape: "rect", left: cd.x, top: cd.y, width: cd.w, height: cd.h, rx: S * 0.03, fill: theme.dark ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.82)", stroke: theme.dark ? "rgba(255,255,255,0.18)" : withAlpha(theme.title, 0.12), strokeWidth: 1.5, shadow: { color: "rgba(15,23,42,0.12)", blur: 30, offsetX: 0, offsetY: 12 } });
@@ -525,11 +605,8 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
       text(`Highlight ${i + 1}`, "highlights", { text: t, left: x + chH * 0.3, top: yy + (chH - size * 1.2) / 2, width: cw - chH * 0.6, maxHeight: chH, fontFamily: typo.body.family, fontWeight: 600, fontSize: size, fill: theme.ink, textAlign: "center", lineHeight: 1.2 });
     });
   } else if (items.length) {
-    const indent = S * 0.034;
-    let size = S * 0.034;
-    const total = (s: number) => items.reduce((acc, t) => acc + estimateHeight(t, s, bx.w - indent, 0.57, 1.2) + s * 0.55, 0);
-    while (size > S * 0.019 && total(size) > bx.h) size *= 0.94;
-    if (total(size) > bx.h) warnings.push("Some highlights are long; shorten them for a cleaner poster.");
+    const size = listSize;
+    if (listTotal(size) > bx.h) warnings.push("Some highlights are long; shorten them for a cleaner poster.");
     let yy = bx.y;
     items.forEach((t, i) => {
       const th = estimateHeight(t, size, bx.w - indent, 0.57, 1.2);
@@ -573,7 +650,16 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
     const ux = box.align === "center" ? box.x + (box.w - uw) / 2 : box.align === "right" ? box.x + box.w - uw : box.x;
     shape("Tagline underline", { shape: "rect", left: ux, top: ty + eh + S * 0.008, width: uw, height: Math.max(3, S * 0.005), rx: 2, fill: emphColor });
   };
-  if (medallion) {
+  if (medallion && !admission) {
+    // no photo on an achievement poster: the person's initials as a monogram (only entered data on the poster)
+    const initials = (content.personName || content.posterTitle)
+      .replace(/^(mr|mrs|ms|miss|dr|prof)\.?\s+/i, "")
+      .split(/[\s.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+    if (initials) {
+      const ms = medallion.w * (initials.length > 1 ? 0.36 : 0.46);
+      text("Monogram", "decoration", { text: initials, left: medallion.x, top: medallion.y + (medallion.h - ms * 1.05) / 2, width: medallion.w, maxHeight: ms * 1.3, fontFamily: h.family, fontWeight: 800, fontSize: Math.round(ms), fill: theme.highlight, textAlign: "center", lineHeight: 1, charSpacing: 40 });
+    }
+  } else if (medallion) {
     const inner = medallion.w * 0.66;
     drawTagline({ x: medallion.x + (medallion.w - inner) / 2, y: medallion.y + (medallion.h - inner) / 2, w: inner, h: inner, align: "center" }, true);
   } else if (plan.tagline) {
@@ -599,6 +685,12 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
   }
 
   const locked = branding.brandingLocked;
+  if (!admission) {
+    if (footerText) {
+      const fs = fitFontSize(footerText, S * 0.024, S * 0.015, inner.w, 0.56, 1);
+      text("School & department", "school_department", { text: footerText, left: inner.x, top: inner.y + (inner.h - fs * 1.2) / 2, width: inner.w, maxHeight: fs * 1.5, fontFamily: typo.body.family, fontWeight: 600, fontSize: Math.round(fs), fill: theme.bandInk, textAlign: "center", lineHeight: 1.2, charSpacing: 60 }, locked);
+    }
+  } else {
   const qrUrl = input.qrUrl ?? null;
   const q = qrUrl ? Math.min(inner.h, S * 0.2) : 0;
   const ctaW = inner.w * (qrUrl ? 0.36 : 0.42);
@@ -679,6 +771,7 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
   theme.squares.forEach((color, i) => {
     shape("Signature square", { shape: "rect", left: rowX + rowW - squaresW + i * (sq + sqGap), top: ky + yearSize * 0.12, width: sq, height: sq, fill: color });
   });
+  } // admission footer: QR, contact and call to action
 
   /* 8. header: logo lockup (official branding) ---------------------- */
   const logos = [
@@ -690,7 +783,16 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
   const divider = theme.dark ? "rgba(255,255,255,0.45)" : withAlpha(theme.ink, 0.35);
   const pos = branding.logoPosition;
   const placeRow = (total: number) => (pos === "top_left" ? m : pos === "top_right" ? W - m - total : (W - total) / 2);
-  if (logos.length === 1) {
+  if (branding.headerUrl) {
+    // the official header banner (university + accreditation lockup) replaces the individual logos
+    if (theme.dark) {
+      shape("Header card", { shape: "rect", left: m * 0.45, top: headerY - S * 0.022, width: W - m * 0.9, height: headerH + S * 0.044, rx: S * 0.025, fill: "rgba(255,255,255,0.96)", shadow: { color: "rgba(0,0,0,0.25)", blur: 24, offsetX: 0, offsetY: 8 } });
+    }
+    layers.push({
+      id: id(), type: "image", name: "Official header", role: "official_logo", locked,
+      props: { src: branding.headerUrl, left: m, top: headerY, width: W - 2 * m, height: headerH, fit: "contain", align: pos === "top_left" ? "left" : pos === "top_right" ? "right" : "center" },
+    });
+  } else if (logos.length === 1) {
     const lw = headerH * 1.9;
     const tw = Math.min(W * 0.48, W - 2 * m - lw - S * 0.06);
     const total = lw + S * 0.06 + tw;
@@ -726,6 +828,6 @@ export function composeInstitutional(input: InstComposeInput): PosterDocument & 
     if (sub) text("School & department", "school_department", { text: sub, left: m, top: ty0 + oh + S * 0.004, width: W - 2 * m, maxHeight: S * 0.04, fontFamily: typo.body.family, fontWeight: 500, fontSize: Math.round(S * 0.021), fill: theme.muted, textAlign: align, lineHeight: 1.1, charSpacing: 80 }, locked);
   }
 
-  if (!photo) warnings.push("No photograph was added, so the tagline is shown in a colour medallion. Add a photo for a hero image.");
+  if (!photo) warnings.push(admission ? "No photograph was added, so the tagline is shown in a colour medallion. Add a photo for a hero image." : "No photograph was added, so the person's initials are shown in a colour medallion. Add a photo for a hero image.");
   return { width: W, height: H, layers, warnings, palette: instPalette(theme) };
 }

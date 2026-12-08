@@ -29,7 +29,7 @@ function BrandingForm({ org }: { org: Organization }) {
   const router = useRouter();
   const [form, setForm] = React.useState({
     name: org.name, short_name: org.short_name ?? "", website: org.website ?? "", address: org.address ?? "", logo_url: org.logo_url,
-    contact_phone: org.contact_phone ?? "", qr_url: org.qr_url,
+    contact_phone: org.contact_phone ?? "", qr_url: org.qr_url, header_url: org.header_url,
     primary_color: org.primary_color, secondary_color: org.secondary_color, accent_color: org.accent_color,
     logo_position: org.logo_position, branding_locked: org.branding_locked, approval_required: org.approval_required,
   });
@@ -44,6 +44,19 @@ function BrandingForm({ org }: { org: Organization }) {
       const asset = await uploadAsset(file, org.id, "logo");
       set("logo_url", asset.public_url);
       toast.success("Logo uploaded — save to apply", { id: t });
+    } catch (e) {
+      toast.error((e as Error).message, { id: t });
+    }
+  };
+
+  const uploadHeader = async () => {
+    const file = await pickImage();
+    if (!file) return;
+    const t = toast.loading("Uploading header banner…");
+    try {
+      const asset = await uploadAsset(file, org.id, "header");
+      set("header_url", asset.public_url);
+      toast.success("Header uploaded — save to apply", { id: t });
     } catch (e) {
       toast.error((e as Error).message, { id: t });
     }
@@ -140,6 +153,23 @@ function BrandingForm({ org }: { org: Organization }) {
             </div>
           </div>
           <Switch checked={form.approval_required} onChange={(v) => set("approval_required", v)} label="Require approval before publishing" />
+        </CardBody>
+      </Card>
+      <Card className="xl:col-span-3">
+        <CardHeader title="Poster header banner" description="Your official header (university logo, name and accreditation) as one wide image, ideally a transparent PNG. When set, it appears at the top of every poster instead of the separate logos." />
+        <CardBody className="space-y-3">
+          <div className="checkerboard grid min-h-24 place-items-center rounded-xl p-3 ring-1 ring-border">
+            {form.header_url ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={form.header_url} alt="Poster header banner" className="max-h-28 w-auto max-w-full object-contain" />
+            ) : (
+              <span className="text-sm text-subtle">No header banner — posters use the logos above</span>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button type="button" variant="secondary" size="sm" onClick={uploadHeader}><ImagePlus /> {form.header_url ? "Replace header" : "Upload header"}</Button>
+            {form.header_url && <Button type="button" variant="ghost" size="sm" onClick={() => set("header_url", null)}><Trash2 /> Remove</Button>}
+          </div>
         </CardBody>
       </Card>
       <div className="xl:col-span-3"><Button type="submit" loading={saving}><Save /> Save branding</Button></div>
